@@ -25,7 +25,7 @@ class FakeSalesforce:
     """``query_rows`` と ``insert`` だけを持つ偽の Salesforce。"""
 
     def __init__(self, *, tasks: list[dict[str, str]], contacts: list[dict[str, str]]) -> None:
-        # tasks: {"Id", "Subject__c", "LinkKey__c", "CustomerCode"}
+        # tasks: {"Id", "Subject__c", "LinkKey__c", "Contact__c", "CustomerCode"}
         self.tasks = tasks
         self.contacts = contacts
         self.soqls: list[str] = []
@@ -55,7 +55,11 @@ class FakeSalesforce:
             prefixes = re.findall(r"LinkKey__c LIKE '(\d+)%'", soql)
             for task in schedule_tasks:
                 if any(task["LinkKey__c"].startswith(prefix) for prefix in prefixes):
-                    yield {"Id": task["Id"], "LinkKey__c": task["LinkKey__c"]}
+                    row = {"Id": task["Id"], "LinkKey__c": task["LinkKey__c"]}
+                    # SELECT に書いていない項目は返らない（書き忘れをテストで見つけるため）
+                    if "Contact__c" in soql.split("FROM")[0]:
+                        row["Contact__c"] = task["Contact__c"]
+                    yield row
             return
         for task in schedule_tasks:
             if task["CustomerCode"] in values:
@@ -88,8 +92,17 @@ class FakeAccess:
         return self.frame
 
 
-def _task(task_id: str, key: str, customer: str, subject: str = SUBJECT) -> dict[str, str]:
-    return {"Id": task_id, "Subject__c": subject, "LinkKey__c": key, "CustomerCode": customer}
+def _task(
+    task_id: str, key: str, customer: str, subject: str = SUBJECT, contact: str = "CON9"
+) -> dict[str, str]:
+    # contact を空にすると、コンタクトが紐付いていないタスク（customer も無視される）
+    return {
+        "Id": task_id,
+        "Subject__c": subject,
+        "LinkKey__c": key,
+        "Contact__c": contact,
+        "CustomerCode": customer if contact else "",
+    }
 
 
 @pytest.fixture
@@ -133,6 +146,30 @@ class TestMatchByLinkKey:
         result = setup([("0123456789", "C1")], salesforce)
 
         assert _status(result, "0123456789") == Status.CREATED
+
+    def test_link_key_task_without_contact_is_warned_and_not_created(self, setup, caplog) -> None:
+        salesforce = FakeSalesforce(
+            tasks=[_task("T1", "0123456789-01", "C1", contact="")],
+            contacts=[{"Id": "CON1", "CustomerCode__c": "C1"}],
+        )
+        result = setup([("0123456789", "C1")], salesforce)
+
+        assert _status(result, "0123456789") == Status.KEY_WITHOUT_CONTACT
+        assert salesforce.inserted == []
+        assert "コンタクトが紐付いていない受付があります: 1 件" in caplog.text
+
+    def test_one_linked_task_is_enough(self, setup) -> None:
+        """同じ連携キーのタスクが複数あり、1 つでもコンタクトが付いていれば作成済み。"""
+        salesforce = FakeSalesforce(
+            tasks=[
+                _task("T1", "0123456789-01", "C1"),
+                _task("T2", "0123456789-02", "C1", contact=""),
+            ],
+            contacts=[],
+        )
+        result = setup([("0123456789", "C1")], salesforce)
+
+        assert _status(result, "0123456789") == Status.MATCHED_BY_KEY
 
 
 class TestMatchByCustomerID:

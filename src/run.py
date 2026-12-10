@@ -3,7 +3,8 @@
 
 流れ:
     1. Access の保存済みクエリ（Oracle へのパススルー）から受付を読む
-    2. 受付番号と「連携キーの先頭10桁」が一致する日程調整依頼タスクがあれば作成済み
+    2. 受付番号と「連携キーの先頭10桁」が一致する日程調整依頼タスクがあれば作成済み。
+       ただし、どのタスクにもコンタクトが紐付いていなければ要確認として警告する（タスクは作らない）
     3. 2 で見つからない受付は、お客様ID とコンタクトのカスタマーコードが一致し、
        連携キーが使えない値（空欄・9 が並ぶだけ・01）の日程調整依頼タスクがあれば作成済み
     4. どちらも無い受付は、お客様ID のコンタクトに紐付けてタスクを作る
@@ -67,7 +68,7 @@ COL_TASK_ID = "作成したタスクId"
 OUTPUT_NAME_FORMAT = "タスク判定_%Y%m%d_%H%M%S.csv"
 
 TASKS_BY_KEY_SOQL = """
-SELECT Id, LinkKey__c
+SELECT Id, LinkKey__c, Contact__c
 FROM Task2__c
 WHERE Subject__c LIKE '%日程調整依頼%'
 AND ({conditions})
@@ -91,6 +92,7 @@ class Status:
     """受付ごとの判定。CSV の「判定」列にこの文字が入る。"""
 
     MATCHED_BY_KEY = "作成済み（連携キー）"
+    KEY_WITHOUT_CONTACT = "要確認（連携キーのタスクにコンタクトが無い）"
     MATCHED_BY_CUSTOMER = "作成済み（お客様ID）"
     TO_CREATE = "作成対象（dry-run のため作っていない）"
     CREATED = "作成した"
@@ -135,8 +137,23 @@ def judge(salesforce: SalesforceBase, receipts: pd.DataFrame) -> pd.DataFrame:
     result[COL_CONTACT_ID] = ""
     result[COL_TASK_ID] = ""
 
-    covered_receipts = _receipts_with_task(salesforce, result[COL_RECEIPT_NO])
-    result.loc[result[COL_RECEIPT_NO].isin(covered_receipts), COL_STATUS] = Status.MATCHED_BY_KEY
+    linked_by_receipt = _receipts_with_task(salesforce, result[COL_RECEIPT_NO])
+    has_task = result[COL_RECEIPT_NO].isin(linked_by_receipt)
+    is_linked = result[COL_RECEIPT_NO].isin(
+        {receipt_no for receipt_no, linked in linked_by_receipt.items() if linked}
+    )
+    result.loc[has_task & is_linked, COL_STATUS] = Status.MATCHED_BY_KEY
+    # 連携キーはあるのに申し込み顧客に紐付いていない。新しく作ると同じ受付のタスクが
+    # 2 つになるので作らず、人に直してもらう
+    unlinked = has_task & ~is_linked
+    result.loc[unlinked, COL_STATUS] = Status.KEY_WITHOUT_CONTACT
+    if unlinked.any():
+        logger.warning(
+            "連携キーのタスクはあるが、コンタクトが紐付いていない受付があります: %d 件"
+            "（判定の CSV で「%s」の行を確認してください）",
+            int(unlinked.sum()),
+            Status.KEY_WITHOUT_CONTACT,
+        )
 
     remaining = result[COL_STATUS] == ""
     covered_customers = _customers_with_unlinked_task(
@@ -188,17 +205,22 @@ def create_tasks(salesforce: SalesforceBase, result: pd.DataFrame) -> None:
     logger.info("タスクの作成対象: %d 件", len(targets))
 
 
-def _receipts_with_task(salesforce: SalesforceBase, receipt_numbers: pd.Series) -> set[str]:
-    """連携キーの先頭10桁で、日程調整依頼タスクがある受付番号を返す。"""
+def _receipts_with_task(salesforce: SalesforceBase, receipt_numbers: pd.Series) -> dict[str, bool]:
+    """連携キーの先頭10桁で、日程調整依頼タスクがある受付番号を返す。
+
+    値は「コンタクトが紐付いたタスクが 1 つでもあるか」。
+    """
     # 10桁でない受付番号は連携キーと一致しようがない（LIKE に入れると _ などが
     # ワイルドカードとして働くので、数字10桁だけを並べる）
     prefixes = [value for value in _unique(receipt_numbers) if RECEIPT_NO_PATTERN.fullmatch(value)]
-    covered: set[str] = set()
+    linked: dict[str, bool] = {}
     for chunk in _chunks(prefixes):
         conditions = " OR ".join(f"LinkKey__c LIKE '{prefix}%'" for prefix in chunk)
         for task in salesforce.query_rows(TASKS_BY_KEY_SOQL.format(conditions=conditions)):
-            covered.add(str(task.get(TASK_KEY_FIELD, "")).strip()[:10])
-    return covered
+            receipt_no = str(task.get(TASK_KEY_FIELD, "")).strip()[:10]
+            has_contact = bool(str(task.get(TASK_CONTACT_FIELD, "")).strip())
+            linked[receipt_no] = linked.get(receipt_no, False) or has_contact
+    return linked
 
 
 def _customers_with_unlinked_task(salesforce: SalesforceBase, customer_ids: pd.Series) -> set[str]:
