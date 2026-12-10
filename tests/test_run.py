@@ -1,0 +1,246 @@
+"""src/run.py の突き合わせとタスク作成。
+
+Access と Salesforce は偽物に差し替える。偽の Salesforce は受け取った SOQL の
+IN / LIKE の値で絞って返すので、SOQL の組み立て（分割・引用符）も一緒に確かめられる。
+"""
+
+import re
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+import pytest
+from comken import Config, dry_run
+from comken.exceptions import ComkenError
+from comken.toolbox.csv import CSV
+
+import src.run as run_module
+from src.run import Status, read_receipts, run
+
+SUBJECT = "日程調整依頼"
+
+
+class FakeSalesforce:
+    """``query_rows`` と ``insert`` だけを持つ偽の Salesforce。"""
+
+    def __init__(self, *, tasks: list[dict[str, str]], contacts: list[dict[str, str]]) -> None:
+        # tasks: {"Id", "Subject__c", "LinkKey__c", "CustomerCode"}
+        self.tasks = tasks
+        self.contacts = contacts
+        self.soqls: list[str] = []
+        self.inserted: list[tuple[str, dict[str, Any]]] = []
+
+    def __enter__(self) -> "FakeSalesforce":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+    def query_rows(self, soql: str) -> Iterator[dict[str, Any]]:
+        self.soqls.append(soql)
+        in_list = re.search(r"IN \((.*)\)", soql)
+        values = set(re.findall(r"'([^']*)'", in_list.group(1))) if in_list else set()
+        if "FROM Contact" in soql:
+            for contact in self.contacts:
+                if contact["CustomerCode__c"] in values:
+                    yield {"Id": contact["Id"], "CustomerCode__c": contact["CustomerCode__c"]}
+            return
+        # 件名の条件が SOQL に無ければ絞らない（条件の書き忘れをテストで見つけるため）
+        is_subject_filtered = f"Subject__c LIKE '%{SUBJECT}%'" in soql
+        schedule_tasks = [
+            task for task in self.tasks if not is_subject_filtered or SUBJECT in task["Subject__c"]
+        ]
+        if "LinkKey__c LIKE" in soql:
+            prefixes = re.findall(r"LinkKey__c LIKE '(\d+)%'", soql)
+            for task in schedule_tasks:
+                if any(task["LinkKey__c"].startswith(prefix) for prefix in prefixes):
+                    yield {"Id": task["Id"], "LinkKey__c": task["LinkKey__c"]}
+            return
+        for task in schedule_tasks:
+            if task["CustomerCode"] in values:
+                yield {
+                    "Id": task["Id"],
+                    "LinkKey__c": task["LinkKey__c"],
+                    "Contact__r.CustomerCode__c": task["CustomerCode"],
+                }
+
+    def insert(self, object_name: str, data: dict[str, Any]) -> str:
+        self.inserted.append((object_name, data))
+        return f"NEW{len(self.inserted)}"
+
+
+class FakeAccess:
+    """``read_table`` で決まった表を返す偽の AccessDatabase。"""
+
+    frame = pd.DataFrame()
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def __enter__(self) -> "FakeAccess":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+    def read_table(self, source: str) -> pd.DataFrame:
+        return self.frame
+
+
+def _task(task_id: str, key: str, customer: str, subject: str = SUBJECT) -> dict[str, str]:
+    return {"Id": task_id, "Subject__c": subject, "LinkKey__c": key, "CustomerCode": customer}
+
+
+@pytest.fixture
+def setup(tmp_path, monkeypatch):
+    """config・Access・Salesforce を差し替え、run() を呼んで判定の表を返す関数を渡す。"""
+    config_path = tmp_path / "config.ini"
+    config_path.write_text(
+        f"[FILES]\nACCESS_PATH = {tmp_path / 'a.accdb'}\nOUTPUT_FOLDER = {tmp_path / 'out'}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(run_module, "config", Config(config_path))
+    monkeypatch.setattr(run_module, "AccessDatabase", FakeAccess)
+
+    def _run(receipts: list[tuple[object, object]], salesforce: FakeSalesforce) -> pd.DataFrame:
+        FakeAccess.frame = pd.DataFrame(receipts, columns=["受付番号", "お客様ID"])
+        monkeypatch.setattr(run_module, "SALESFORCE_SITE", lambda: salesforce)
+        path = run()
+        with CSV(path, read_only=True, dtype=str) as csv_file:
+            return csv_file.read().fillna("")
+
+    return _run
+
+
+def _status(result: pd.DataFrame, receipt_no: str) -> str:
+    return str(result.loc[result["受付番号"] == receipt_no, "判定"].iloc[0])
+
+
+class TestMatchByLinkKey:
+    def test_first_10_digits_of_link_key_match_receipt(self, setup) -> None:
+        salesforce = FakeSalesforce(tasks=[_task("T1", "0123456789-01", "C9")], contacts=[])
+        result = setup([("0123456789", "C1")], salesforce)
+
+        assert _status(result, "0123456789") == Status.MATCHED_BY_KEY
+        assert salesforce.inserted == []
+
+    def test_task_with_other_subject_does_not_count(self, setup) -> None:
+        salesforce = FakeSalesforce(
+            tasks=[_task("T1", "0123456789-01", "C1", subject="訪問")],
+            contacts=[{"Id": "CON1", "CustomerCode__c": "C1"}],
+        )
+        result = setup([("0123456789", "C1")], salesforce)
+
+        assert _status(result, "0123456789") == Status.CREATED
+
+
+class TestMatchByCustomerID:
+    def test_receipt_matched_by_link_key_keeps_that_status(self, setup) -> None:
+        """同じお客様の別の受付がお客様ID で一致しても、連携キーで一致した受付はそのまま。"""
+        salesforce = FakeSalesforce(
+            tasks=[_task("T1", "0123456789-01", "C1"), _task("T2", "", "C1")], contacts=[]
+        )
+        result = setup([("0123456789", "C1"), ("0123456780", "C1")], salesforce)
+
+        assert _status(result, "0123456789") == Status.MATCHED_BY_KEY
+        assert _status(result, "0123456780") == Status.MATCHED_BY_CUSTOMER
+
+    @pytest.mark.parametrize("key", ["", "999999999999", "9999999999", "01"])
+    def test_task_with_unusable_link_key_matches_by_customer_id(self, setup, key) -> None:
+        salesforce = FakeSalesforce(tasks=[_task("T1", key, "C1")], contacts=[])
+        result = setup([("0123456789", "C1")], salesforce)
+
+        assert _status(result, "0123456789") == Status.MATCHED_BY_CUSTOMER
+        assert salesforce.inserted == []
+
+    def test_task_linked_to_another_receipt_does_not_count(self, setup) -> None:
+        """同じお客様でも、連携キーが正しく入ったタスクは別の受付のもの。"""
+        salesforce = FakeSalesforce(
+            tasks=[_task("T1", "1111111111-01", "C1")],
+            contacts=[{"Id": "CON1", "CustomerCode__c": "C1"}],
+        )
+        result = setup([("0123456789", "C1")], salesforce)
+
+        assert _status(result, "0123456789") == Status.CREATED
+
+
+class TestCreateTask:
+    def test_creates_task_linked_to_contact_of_customer_id(self, setup) -> None:
+        salesforce = FakeSalesforce(tasks=[], contacts=[{"Id": "CON1", "CustomerCode__c": "C1"}])
+        result = setup([("0123456789", "C1")], salesforce)
+
+        assert salesforce.inserted == [("Task2__c", {"Subject__c": SUBJECT, "Contact__c": "CON1"})]
+        row = result.iloc[0]
+        assert row["判定"] == Status.CREATED
+        assert row["コンタクトId"] == "CON1"
+        assert row["作成したタスクId"] == "NEW1"
+
+    def test_no_contact_is_not_created(self, setup) -> None:
+        salesforce = FakeSalesforce(tasks=[], contacts=[])
+        result = setup([("0123456789", "C1"), ("0123456780", "")], salesforce)
+
+        assert _status(result, "0123456789") == Status.NO_CONTACT
+        assert _status(result, "0123456780") == Status.NO_CONTACT
+        assert salesforce.inserted == []
+
+    def test_many_contacts_are_not_created(self, setup) -> None:
+        salesforce = FakeSalesforce(
+            tasks=[],
+            contacts=[
+                {"Id": "CON1", "CustomerCode__c": "C1"},
+                {"Id": "CON2", "CustomerCode__c": "C1"},
+            ],
+        )
+        result = setup([("0123456789", "C1")], salesforce)
+
+        assert _status(result, "0123456789") == Status.MANY_CONTACTS
+        assert salesforce.inserted == []
+
+    def test_dry_run_keeps_status_to_create_and_still_writes_csv(self, setup) -> None:
+        salesforce = FakeSalesforce(tasks=[], contacts=[{"Id": "CON1", "CustomerCode__c": "C1"}])
+        with dry_run():
+            result = setup([("0123456789", "C1")], salesforce)
+
+        row = result.iloc[0]
+        assert row["判定"] == Status.TO_CREATE
+        assert row["作成したタスクId"] == ""
+
+    def test_duplicate_access_rows_create_one_task(self, setup) -> None:
+        salesforce = FakeSalesforce(tasks=[], contacts=[{"Id": "CON1", "CustomerCode__c": "C1"}])
+        result = setup([("0123456789", "C1"), ("0123456789", "C1")], salesforce)
+
+        assert len(result) == 1
+        assert len(salesforce.inserted) == 1
+
+
+class TestQueries:
+    def test_queries_are_split_into_chunks(self, setup, monkeypatch) -> None:
+        monkeypatch.setattr(run_module, "QUERY_CHUNK_SIZE", 2)
+        salesforce = FakeSalesforce(tasks=[], contacts=[])
+        receipts = [(f"000000000{index}", f"C{index}") for index in range(5)]
+        setup(receipts, salesforce)
+
+        by_key = [soql for soql in salesforce.soqls if "LIKE '0" in soql]
+        assert len(by_key) == 3
+
+    def test_receipt_numbers_keep_leading_zeros(self, setup) -> None:
+        salesforce = FakeSalesforce(tasks=[_task("T1", "0012345678-01", "C9")], contacts=[])
+        result = setup([("0012345678", "C1")], salesforce)
+
+        assert _status(result, "0012345678") == Status.MATCHED_BY_KEY
+
+    def test_quote_in_customer_id_is_escaped(self, setup) -> None:
+        salesforce = FakeSalesforce(tasks=[], contacts=[])
+        setup([("0123456789", "C'1")], salesforce)
+
+        assert any("'C\\'1'" in soql for soql in salesforce.soqls)
+
+
+class TestReadReceipts:
+    def test_missing_column_names_the_query(self, tmp_path, monkeypatch) -> None:
+        monkeypatch.setattr(run_module, "AccessDatabase", FakeAccess)
+        FakeAccess.frame = pd.DataFrame({"受付番号": ["0123456789"]})
+
+        with pytest.raises(ComkenError, match="お客様ID"):
+            read_receipts(tmp_path / "a.accdb")
