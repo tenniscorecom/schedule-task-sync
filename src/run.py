@@ -3,25 +3,25 @@
 
 流れ:
     1. Access の保存済みクエリ（Oracle へのパススルー）から受付を読む
-    2. 受付番号と「連携キーの先頭10桁」が一致する日程調整依頼タスクがあれば作成済み。
-       ただし、どのタスクにもコンタクトが紐付いていなければ要確認として警告する（タスクは作らない）
-    3. 2 で見つからない受付は、お客様ID とコンタクトのカスタマーコードが一致し、
-       連携キーが使えない値（空欄・9 が並ぶだけ・01）の日程調整依頼タスクがあれば作成済み
-    4. どちらも無い受付は、お客様ID のコンタクトに紐付けてタスクを作る
-    5. 受付ごとの判定を CSV に書く（dry-run 中も書く）
+    2. 受付の「受付番号」か「お客様ID」に当たる日程調整依頼タスクを、1 本の SOQL でまとめて取る
+    3. 受付ごとに判定する
+       - 連携キーの先頭10桁が受付番号と同じタスクがあれば作成済み。
+         ただし、どのタスクにもコンタクトが紐付いていなければ要確認（タスクは作らない）
+       - 無ければ、連携キーが使えない値（空欄・9 が並ぶだけ・01）で、コンタクトの
+         カスタマーコードがお客様ID と同じタスクがあれば作成済み
+       - どちらも無ければ、お客様ID のコンタクトに紐付けてタスクを作る
+    4. 受付ごとの判定を CSV に書く（dry-run 中も書く）
 
-Salesforce へは「この受付のキーだけ」を IN / LIKE でまとめて問い合わせる
-（``QUERY_CHUNK_SIZE`` 件ずつ）。タスクやコンタクトを全件取ると何十万件をメモリに載せることになり、
-1 件ずつ取ると受付の数だけ API を呼ぶことになるため。
-
-NOTE: Salesforce の API 名（``Task2__c`` / ``LinkKey__c`` など）は仮の名前。
-実名に直すときは ``__c`` で検索して、SOQL の文字列と下の定数の両方を直す。
+Salesforce の API 名は下の定数にだけ書く。SOQL も作るレコードも定数から組み立てるので、
+実名に直すときは定数だけを直せばよい。
 """
 
 import logging
 import re
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from pathlib import Path
+from typing import Any
 
 from comken import config, dry_run
 from comken.core.dates.clock import now
@@ -47,19 +47,21 @@ COL_RECEIPT_NO = "受付番号"
 COL_CUSTOMER_ID = "お客様ID"
 RECEIPT_NO_PATTERN = re.compile(r"\d{10}")
 
-# ── Salesforce（仮の API 名）──
+# ── Salesforce の API 名（TODO: 全部仮の名前。実名に直す）──
 TASK_OBJECT = "Task2__c"
-TASK_SUBJECT_FIELD = "Subject__c"
-TASK_KEY_FIELD = "LinkKey__c"
-TASK_CONTACT_FIELD = "Contact__c"
-TASK_CUSTOMER_CODE_FIELD = "Contact__r.CustomerCode__c"
-CONTACT_CUSTOMER_CODE_FIELD = "CustomerCode__c"
+TASK_SUBJECT = "Subject__c"
+TASK_KEY = "LinkKey__c"
+TASK_CONTACT = "Contact__c"
+# TASK_CONTACT の参照先をたどる名前（参照項目の __c を __r にしたもの）
+TASK_CONTACT_RELATION = "Contact__r"
+CONTACT_CUSTOMER_CODE = "CustomerCode__c"
+
 SCHEDULE_SUBJECT = "日程調整依頼"
 
 # 連携が正しくできていないタスクに入っている連携キー。これらはお客様ID で突き合わせる
 INVALID_KEYS = frozenset({"", "9" * 12, "9" * 10, "01"})
 
-# IN / LIKE に並べる値の数。SOQL は URL に載るので、長くしすぎると Salesforce に断られる
+# 1 回の SOQL に並べる受付の数。SOQL は URL に載るので、長くしすぎると Salesforce に断られる
 QUERY_CHUNK_SIZE = 100
 
 # ── 出力 ──
@@ -80,26 +82,6 @@ OUTPUT_COLUMNS = [
 
 # 受付 1 件。キーは OUTPUT_COLUMNS（read_receipts の時点では受付番号とお客様ID だけ）
 Receipt = dict[str, str]
-
-TASKS_BY_KEY_SOQL = """
-SELECT Id, LinkKey__c, Contact__c
-FROM Task2__c
-WHERE Subject__c LIKE '%日程調整依頼%'
-AND ({conditions})
-"""
-
-TASKS_BY_CUSTOMER_SOQL = """
-SELECT Id, LinkKey__c, Contact__r.CustomerCode__c
-FROM Task2__c
-WHERE Subject__c LIKE '%日程調整依頼%'
-AND Contact__r.CustomerCode__c IN ({values})
-"""
-
-CONTACTS_SOQL = """
-SELECT Id, CustomerCode__c
-FROM Contact
-WHERE CustomerCode__c IN ({values})
-"""
 
 
 class Status:
@@ -122,6 +104,8 @@ def run() -> Path:
     with SALESFORCE_SITE(sandbox=SALESFORCE_SANDBOX) as salesforce:
         result = judge(salesforce, receipts)
         create_tasks(salesforce, result)
+    for status, count in Counter(row[COL_STATUS] for row in result).items():
+        logger.info("%s: %d 件", status, count)
     return _write_result(result, config.FILES.OUTPUT_FOLDER)
 
 
@@ -159,35 +143,7 @@ def judge(salesforce: SalesforceBase, receipts: list[Receipt]) -> list[Receipt]:
         {**receipt, COL_STATUS: "", COL_CONTACT_ID: "", COL_TASK_ID: "", COL_ERROR: ""}
         for receipt in receipts
     ]
-
-    linked_by_receipt = _receipts_with_task(salesforce, [row[COL_RECEIPT_NO] for row in result])
-    unlinked_count = 0
-    for row in result:
-        linked = linked_by_receipt.get(row[COL_RECEIPT_NO])
-        if linked is None:
-            continue
-        if linked:
-            row[COL_STATUS] = Status.MATCHED_BY_KEY
-        else:
-            # 連携キーはあるのに申し込み顧客に紐付いていない。新しく作ると同じ受付のタスクが
-            # 2 つになるので作らず、人に直してもらう
-            row[COL_STATUS] = Status.KEY_WITHOUT_CONTACT
-            unlinked_count += 1
-    if unlinked_count:
-        logger.warning(
-            "連携キーのタスクはあるが、コンタクトが紐付いていない受付があります: %d 件"
-            "（判定の CSV で「%s」の行を確認してください）",
-            unlinked_count,
-            Status.KEY_WITHOUT_CONTACT,
-        )
-
-    remaining = [row for row in result if not row[COL_STATUS]]
-    covered_customers = _customers_with_unlinked_task(
-        salesforce, [row[COL_CUSTOMER_ID] for row in remaining]
-    )
-    for row in remaining:
-        if row[COL_CUSTOMER_ID] in covered_customers:
-            row[COL_STATUS] = Status.MATCHED_BY_CUSTOMER
+    _mark_existing_tasks(salesforce, result)
 
     remaining = [row for row in result if not row[COL_STATUS]]
     contacts = _contact_ids_by_customer(salesforce, [row[COL_CUSTOMER_ID] for row in remaining])
@@ -204,20 +160,53 @@ def judge(salesforce: SalesforceBase, receipts: list[Receipt]) -> list[Receipt]:
     return result
 
 
+def _mark_existing_tasks(salesforce: SalesforceBase, result: list[Receipt]) -> None:
+    """日程調整依頼タスクがもうある受付に、判定（作成済み・要確認）を書き込む。"""
+    # 受付番号 → コンタクトが紐付いたタスクが 1 つでもあるか
+    linked_by_receipt: dict[str, bool] = {}
+    # 連携キーが使えないタスクがある、お客様ID
+    covered_customers: set[str] = set()
+    for task in _find_tasks(salesforce, result):
+        key = str(task.get(TASK_KEY, "")).strip()
+        if key in INVALID_KEYS:
+            customer_id = normalize(task.get(f"{TASK_CONTACT_RELATION}.{CONTACT_CUSTOMER_CODE}"))
+            if customer_id:
+                covered_customers.add(customer_id)
+        else:
+            receipt_no = key[:10]
+            has_contact = bool(str(task.get(TASK_CONTACT, "")).strip())
+            linked_by_receipt[receipt_no] = linked_by_receipt.get(receipt_no, False) or has_contact
+
+    for row in result:
+        if row[COL_RECEIPT_NO] in linked_by_receipt:
+            # コンタクトが無いときは、新しく作ると同じ受付のタスクが 2 つになるので
+            # 作らず、人に直してもらう
+            linked = linked_by_receipt[row[COL_RECEIPT_NO]]
+            row[COL_STATUS] = Status.MATCHED_BY_KEY if linked else Status.KEY_WITHOUT_CONTACT
+        elif row[COL_CUSTOMER_ID] in covered_customers:
+            row[COL_STATUS] = Status.MATCHED_BY_CUSTOMER
+
+    unlinked_count = sum(row[COL_STATUS] == Status.KEY_WITHOUT_CONTACT for row in result)
+    if unlinked_count:
+        logger.warning(
+            "連携キーのタスクはあるが、コンタクトが紐付いていない受付があります: %d 件"
+            "（判定の CSV で「%s」の行を確認してください）",
+            unlinked_count,
+            Status.KEY_WITHOUT_CONTACT,
+        )
+
+
 def create_tasks(salesforce: SalesforceBase, result: list[Receipt]) -> None:
     """「作成対象」の受付にタスクをまとめて作り、判定と作ったタスクの Id を書き込む。
 
-    dry-run 中は comken の ``insert_many`` が作らずにログだけ出すので、
-    判定は「作成対象」のまま残る。
+    dry-run 中は comken の ``insert_many`` が作らずにログだけ出すので、判定は「作成対象」のまま。
     一部が作れなくても残りは作られ、作れなかった行は判定と理由を CSV に書く。
     途中で止まっても、作り終えたタスクは次の実行で「作成済み（お客様ID）」になるので、
     同じタスクを二重に作らずにやり直せる。
     """
     targets = [row for row in result if row[COL_STATUS] == Status.TO_CREATE]
-    logger.info("タスクの作成対象: %d 件", len(targets))
     records = [
-        {TASK_SUBJECT_FIELD: SCHEDULE_SUBJECT, TASK_CONTACT_FIELD: row[COL_CONTACT_ID]}
-        for row in targets
+        {TASK_SUBJECT: SCHEDULE_SUBJECT, TASK_CONTACT: row[COL_CONTACT_ID]} for row in targets
     ]
     failures: dict[int, str] = {}
     try:
@@ -230,46 +219,37 @@ def create_tasks(salesforce: SalesforceBase, result: list[Receipt]) -> None:
     if is_dry_run():
         return
     for index, (row, task_id) in enumerate(zip(targets, task_ids, strict=True)):
-        if index in failures:
-            row[COL_STATUS] = Status.FAILED
-            row[COL_ERROR] = failures[index]
-        else:
-            row[COL_STATUS] = Status.CREATED
-            row[COL_TASK_ID] = task_id
-    logger.info("タスクを作りました: %d 件", len(targets) - len(failures))
+        row[COL_STATUS] = Status.FAILED if index in failures else Status.CREATED
+        row[COL_TASK_ID] = task_id
+        row[COL_ERROR] = failures.get(index, "")
 
 
-def _receipts_with_task(salesforce: SalesforceBase, receipt_numbers: list[str]) -> dict[str, bool]:
-    """連携キーの先頭10桁で、日程調整依頼タスクがある受付番号を返す。
+def _find_tasks(salesforce: SalesforceBase, receipts: list[Receipt]) -> Iterator[dict[str, Any]]:
+    """受付番号（連携キーの先頭10桁）かお客様ID に当たる、日程調整依頼タスクを返す。
 
-    値は「コンタクトが紐付いたタスクが 1 つでもあるか」。
+    タスクを全件取ると何十万件をメモリに載せ、1 件ずつ取ると受付の数だけ API を呼ぶので、
+    受付 ``QUERY_CHUNK_SIZE`` 件ごとに 1 本の SOQL で問い合わせる。
     """
-    # 10桁でない受付番号は連携キーと一致しようがない（LIKE に入れると _ などが
-    # ワイルドカードとして働くので、数字10桁だけを並べる）
-    prefixes = [value for value in _unique(receipt_numbers) if RECEIPT_NO_PATTERN.fullmatch(value)]
-    linked: dict[str, bool] = {}
-    for chunk in _chunks(prefixes):
-        conditions = " OR ".join(f"LinkKey__c LIKE '{prefix}%'" for prefix in chunk)
-        for task in salesforce.query_rows(TASKS_BY_KEY_SOQL.format(conditions=conditions)):
-            receipt_no = str(task.get(TASK_KEY_FIELD, "")).strip()[:10]
-            has_contact = bool(str(task.get(TASK_CONTACT_FIELD, "")).strip())
-            linked[receipt_no] = linked.get(receipt_no, False) or has_contact
-    return linked
-
-
-def _customers_with_unlinked_task(salesforce: SalesforceBase, customer_ids: list[str]) -> set[str]:
-    """連携キーが使えない日程調整依頼タスクがある、お客様ID（カスタマーコード）を返す。
-
-    連携キーが正しく入っているタスクは別の受付のものなので数えない。
-    """
-    covered: set[str] = set()
-    for chunk in _chunks(_unique(customer_ids)):
-        values = ", ".join(_soql_string(value) for value in chunk)
-        for task in salesforce.query_rows(TASKS_BY_CUSTOMER_SOQL.format(values=values)):
-            key = str(task.get(TASK_KEY_FIELD, "")).strip()
-            if key in INVALID_KEYS:
-                covered.add(normalize(task.get(TASK_CUSTOMER_CODE_FIELD)))
-    return covered
+    for chunk in _chunks(receipts):
+        # 10桁でない受付番号は連携キーと一致しようがない（LIKE に入れると _ などが
+        # ワイルドカードとして働くので、数字10桁だけを並べる）
+        conditions = [
+            f"{TASK_KEY} LIKE '{receipt_no}%'"
+            for receipt_no in _unique(row[COL_RECEIPT_NO] for row in chunk)
+            if RECEIPT_NO_PATTERN.fullmatch(receipt_no)
+        ]
+        customer_ids = _unique(row[COL_CUSTOMER_ID] for row in chunk)
+        if customer_ids:
+            values = ", ".join(_soql_string(value) for value in customer_ids)
+            conditions.append(f"{TASK_CONTACT_RELATION}.{CONTACT_CUSTOMER_CODE} IN ({values})")
+        if not conditions:
+            continue
+        yield from salesforce.query_rows(f"""
+SELECT Id, {TASK_KEY}, {TASK_CONTACT}, {TASK_CONTACT_RELATION}.{CONTACT_CUSTOMER_CODE}
+FROM {TASK_OBJECT}
+WHERE {TASK_SUBJECT} LIKE '%{SCHEDULE_SUBJECT}%'
+AND ({" OR ".join(conditions)})
+""")
 
 
 def _contact_ids_by_customer(
@@ -279,8 +259,12 @@ def _contact_ids_by_customer(
     contacts: dict[str, list[str]] = {}
     for chunk in _chunks(_unique(customer_ids)):
         values = ", ".join(_soql_string(value) for value in chunk)
-        for contact in salesforce.query_rows(CONTACTS_SOQL.format(values=values)):
-            code = normalize(contact.get(CONTACT_CUSTOMER_CODE_FIELD))
+        for contact in salesforce.query_rows(f"""
+SELECT Id, {CONTACT_CUSTOMER_CODE}
+FROM Contact
+WHERE {CONTACT_CUSTOMER_CODE} IN ({values})
+"""):
+            code = normalize(contact.get(CONTACT_CUSTOMER_CODE))
             contacts.setdefault(code, []).append(str(contact["Id"]))
     return contacts
 
@@ -290,7 +274,7 @@ def _unique(values: Iterable[str]) -> list[str]:
     return sorted({value for value in values if value})
 
 
-def _chunks(values: list[str]) -> Iterator[list[str]]:
+def _chunks[T](values: list[T]) -> Iterator[list[T]]:
     """値を ``QUERY_CHUNK_SIZE`` 件ずつに分ける。"""
     for start in range(0, len(values), QUERY_CHUNK_SIZE):
         yield values[start : start + QUERY_CHUNK_SIZE]

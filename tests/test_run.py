@@ -17,16 +17,32 @@ from comken.runtime import is_dry_run
 from comken.toolbox.csv import CSV
 
 import src.run as run_module
-from src.run import Status, read_receipts, run
+from src.run import (
+    CONTACT_CUSTOMER_CODE,
+    SCHEDULE_SUBJECT,
+    TASK_CONTACT,
+    TASK_CONTACT_RELATION,
+    TASK_KEY,
+    TASK_OBJECT,
+    TASK_SUBJECT,
+    Status,
+    read_receipts,
+    run,
+)
 
-SUBJECT = "日程調整依頼"
+SUBJECT = SCHEDULE_SUBJECT
+TASK_CUSTOMER_CODE = f"{TASK_CONTACT_RELATION}.{CONTACT_CUSTOMER_CODE}"
 
 
 class FakeSalesforce:
-    """``query_rows`` と ``insert`` だけを持つ偽の Salesforce。"""
+    """``query_rows`` と ``insert_many`` だけを持つ偽の Salesforce。
+
+    API 名は src/run.py の定数から読むので、定数を実名に直してもテストはそのまま通る。
+    """
 
     def __init__(self, *, tasks: list[dict[str, str]], contacts: list[dict[str, str]]) -> None:
-        # tasks: {"Id", "Subject__c", "LinkKey__c", "Contact__c", "CustomerCode"}
+        # tasks: {"Id", "Subject", "Key", "Contact", "CustomerCode"}（_task() で作る）
+        # contacts: {"Id", "CustomerCode"}
         self.tasks = tasks
         self.contacts = contacts
         self.soqls: list[str] = []
@@ -44,33 +60,32 @@ class FakeSalesforce:
         self.soqls.append(soql)
         in_list = re.search(r"IN \((.*)\)", soql)
         values = set(re.findall(r"'([^']*)'", in_list.group(1))) if in_list else set()
-        if "FROM Contact" in soql:
+        select = soql.split("FROM")[0]
+        if "FROM Contact\n" in soql:
             for contact in self.contacts:
-                if contact["CustomerCode__c"] in values:
-                    yield {"Id": contact["Id"], "CustomerCode__c": contact["CustomerCode__c"]}
+                if contact["CustomerCode"] in values:
+                    yield {"Id": contact["Id"], CONTACT_CUSTOMER_CODE: contact["CustomerCode"]}
             return
+        assert f"FROM {TASK_OBJECT}\n" in soql
         # 件名の条件が SOQL に無ければ絞らない（条件の書き忘れをテストで見つけるため）
-        is_subject_filtered = f"Subject__c LIKE '%{SUBJECT}%'" in soql
-        schedule_tasks = [
-            task for task in self.tasks if not is_subject_filtered or SUBJECT in task["Subject__c"]
-        ]
-        if "LinkKey__c LIKE" in soql:
-            prefixes = re.findall(r"LinkKey__c LIKE '(\d+)%'", soql)
-            for task in schedule_tasks:
-                if any(task["LinkKey__c"].startswith(prefix) for prefix in prefixes):
-                    row = {"Id": task["Id"], "LinkKey__c": task["LinkKey__c"]}
-                    # SELECT に書いていない項目は返らない（書き忘れをテストで見つけるため）
-                    if "Contact__c" in soql.split("FROM")[0]:
-                        row["Contact__c"] = task["Contact__c"]
-                    yield row
-            return
-        for task in schedule_tasks:
-            if task["CustomerCode"] in values:
-                yield {
-                    "Id": task["Id"],
-                    "LinkKey__c": task["LinkKey__c"],
-                    "Contact__r.CustomerCode__c": task["CustomerCode"],
-                }
+        is_subject_filtered = f"{TASK_SUBJECT} LIKE '%{SUBJECT}%'" in soql
+        prefixes = re.findall(rf"{TASK_KEY} LIKE '(\d+)%'", soql)
+        for task in self.tasks:
+            if is_subject_filtered and SUBJECT not in task["Subject"]:
+                continue
+            by_key = any(task["Key"].startswith(prefix) for prefix in prefixes)
+            if not by_key and task["CustomerCode"] not in values:
+                continue
+            row = {"Id": task["Id"]}
+            # SELECT に書いていない項目は返らない（書き忘れをテストで見つけるため）
+            for field, value in (
+                (TASK_KEY, task["Key"]),
+                (TASK_CONTACT, task["Contact"]),
+                (TASK_CUSTOMER_CODE, task["CustomerCode"]),
+            ):
+                if field in select:
+                    row[field] = value
+            yield row
 
     def insert_many(self, object_name: str, records: list[dict[str, Any]]) -> list[str]:
         """本物と同じく、作れない行があっても残りを作り、最後に例外で知らせる。"""
@@ -79,7 +94,7 @@ class FakeSalesforce:
         record_ids: list[str] = []
         failures: list[tuple[int, str]] = []
         for index, data in enumerate(records):
-            if data.get("Contact__c") in self.rejected_contacts:
+            if data.get(TASK_CONTACT) in self.rejected_contacts:
                 record_ids.append("")
                 failures.append((index, "FIELD_INTEGRITY_EXCEPTION: 作れません"))
                 continue
@@ -88,6 +103,32 @@ class FakeSalesforce:
         if failures:
             raise SalesforceInsertError(object_name, record_ids, failures)
         return record_ids
+
+
+class RecordingSalesforce:
+    """送られた SOQL と作るレコードを覚えるだけの偽の Salesforce（API 名を変えたテスト用）。
+
+    タスクは無く、どのお客様ID にもコンタクトが 1 件ある。
+    """
+
+    def __init__(self) -> None:
+        self.soqls: list[str] = []
+        self.inserted: list[tuple[str, list[dict[str, Any]]]] = []
+
+    def __enter__(self) -> "RecordingSalesforce":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+    def query_rows(self, soql: str) -> Iterator[dict[str, Any]]:
+        self.soqls.append(soql)
+        if "FROM Contact\n" in soql:
+            yield {"Id": "CON1", run_module.CONTACT_CUSTOMER_CODE: "C1"}
+
+    def insert_many(self, object_name: str, records: list[dict[str, Any]]) -> list[str]:
+        self.inserted.append((object_name, records))
+        return ["NEW1"] * len(records)
 
 
 class FakeAccess:
@@ -114,9 +155,9 @@ def _task(
     # contact を空にすると、コンタクトが紐付いていないタスク（customer も無視される）
     return {
         "Id": task_id,
-        "Subject__c": subject,
-        "LinkKey__c": key,
-        "Contact__c": contact,
+        "Subject": subject,
+        "Key": key,
+        "Contact": contact,
         "CustomerCode": customer if contact else "",
     }
 
@@ -160,7 +201,7 @@ class TestMatchByLinkKey:
     def test_task_with_other_subject_does_not_count(self, setup) -> None:
         salesforce = FakeSalesforce(
             tasks=[_task("T1", "0123456789-01", "C1", subject="訪問")],
-            contacts=[{"Id": "CON1", "CustomerCode__c": "C1"}],
+            contacts=[{"Id": "CON1", "CustomerCode": "C1"}],
         )
         result = setup([("0123456789", "C1")], salesforce)
 
@@ -169,7 +210,7 @@ class TestMatchByLinkKey:
     def test_link_key_task_without_contact_is_warned_and_not_created(self, setup, caplog) -> None:
         salesforce = FakeSalesforce(
             tasks=[_task("T1", "0123456789-01", "C1", contact="")],
-            contacts=[{"Id": "CON1", "CustomerCode__c": "C1"}],
+            contacts=[{"Id": "CON1", "CustomerCode": "C1"}],
         )
         result = setup([("0123456789", "C1")], salesforce)
 
@@ -214,7 +255,7 @@ class TestMatchByCustomerID:
         """同じお客様でも、連携キーが正しく入ったタスクは別の受付のもの。"""
         salesforce = FakeSalesforce(
             tasks=[_task("T1", "1111111111-01", "C1")],
-            contacts=[{"Id": "CON1", "CustomerCode__c": "C1"}],
+            contacts=[{"Id": "CON1", "CustomerCode": "C1"}],
         )
         result = setup([("0123456789", "C1")], salesforce)
 
@@ -223,10 +264,10 @@ class TestMatchByCustomerID:
 
 class TestCreateTask:
     def test_creates_task_linked_to_contact_of_customer_id(self, setup) -> None:
-        salesforce = FakeSalesforce(tasks=[], contacts=[{"Id": "CON1", "CustomerCode__c": "C1"}])
+        salesforce = FakeSalesforce(tasks=[], contacts=[{"Id": "CON1", "CustomerCode": "C1"}])
         result = setup([("0123456789", "C1")], salesforce)
 
-        assert salesforce.inserted == [("Task2__c", {"Subject__c": SUBJECT, "Contact__c": "CON1"})]
+        assert salesforce.inserted == [(TASK_OBJECT, {TASK_SUBJECT: SUBJECT, TASK_CONTACT: "CON1"})]
         row = result[0]
         assert row["判定"] == Status.CREATED
         assert row["コンタクトId"] == "CON1"
@@ -234,7 +275,7 @@ class TestCreateTask:
 
     def test_two_receipts_of_same_customer_get_one_task_each(self, setup) -> None:
         """同じお客様でも、タスクは受付ごとに作る（ユーザーの判断）。"""
-        salesforce = FakeSalesforce(tasks=[], contacts=[{"Id": "CON1", "CustomerCode__c": "C1"}])
+        salesforce = FakeSalesforce(tasks=[], contacts=[{"Id": "CON1", "CustomerCode": "C1"}])
         result = setup([("0123456789", "C1"), ("0123456780", "C1")], salesforce)
 
         assert [row["判定"] for row in result] == [Status.CREATED, Status.CREATED]
@@ -252,8 +293,8 @@ class TestCreateTask:
         salesforce = FakeSalesforce(
             tasks=[],
             contacts=[
-                {"Id": "CON1", "CustomerCode__c": "C1"},
-                {"Id": "CON2", "CustomerCode__c": "C1"},
+                {"Id": "CON1", "CustomerCode": "C1"},
+                {"Id": "CON2", "CustomerCode": "C1"},
             ],
         )
         result = setup([("0123456789", "C1")], salesforce)
@@ -265,8 +306,8 @@ class TestCreateTask:
         salesforce = FakeSalesforce(
             tasks=[],
             contacts=[
-                {"Id": "CON1", "CustomerCode__c": "C1"},
-                {"Id": "CON2", "CustomerCode__c": "C2"},
+                {"Id": "CON1", "CustomerCode": "C1"},
+                {"Id": "CON2", "CustomerCode": "C2"},
             ],
         )
         salesforce.rejected_contacts = {"CON1"}
@@ -281,7 +322,7 @@ class TestCreateTask:
         assert created["作成したタスクId"] == "NEW1"
 
     def test_dry_run_keeps_status_to_create_and_still_writes_csv(self, setup) -> None:
-        salesforce = FakeSalesforce(tasks=[], contacts=[{"Id": "CON1", "CustomerCode__c": "C1"}])
+        salesforce = FakeSalesforce(tasks=[], contacts=[{"Id": "CON1", "CustomerCode": "C1"}])
         with dry_run():
             result = setup([("0123456789", "C1")], salesforce)
 
@@ -290,7 +331,7 @@ class TestCreateTask:
         assert row["作成したタスクId"] == ""
 
     def test_duplicate_access_rows_create_one_task(self, setup) -> None:
-        salesforce = FakeSalesforce(tasks=[], contacts=[{"Id": "CON1", "CustomerCode__c": "C1"}])
+        salesforce = FakeSalesforce(tasks=[], contacts=[{"Id": "CON1", "CustomerCode": "C1"}])
         result = setup([("0123456789", "C1"), ("0123456789", "C1")], salesforce)
 
         assert len(result) == 1
@@ -304,8 +345,29 @@ class TestQueries:
         receipts = [(f"000000000{index}", f"C{index}") for index in range(5)]
         setup(receipts, salesforce)
 
-        by_key = [soql for soql in salesforce.soqls if "LIKE '0" in soql]
-        assert len(by_key) == 3
+        tasks_soqls = [soql for soql in salesforce.soqls if f"FROM {TASK_OBJECT}" in soql]
+        assert len(tasks_soqls) == 3
+
+    def test_api_names_come_only_from_constants(self, setup, monkeypatch) -> None:
+        """API 名の定数を変えると、SOQL と作るレコードの両方がその名前になる。"""
+        renamed = {
+            "TASK_OBJECT": "Renamed1__c",
+            "TASK_SUBJECT": "Renamed2__c",
+            "TASK_KEY": "Renamed3__c",
+            "TASK_CONTACT": "Renamed4__c",
+            "TASK_CONTACT_RELATION": "Renamed5__r",
+            "CONTACT_CUSTOMER_CODE": "Renamed6__c",
+        }
+        for name, value in renamed.items():
+            monkeypatch.setattr(run_module, name, value)
+        salesforce = RecordingSalesforce()
+        setup([("0123456789", "C1")], salesforce)
+
+        sent = "\n".join([*salesforce.soqls, repr(salesforce.inserted)])
+        for original in (TASK_OBJECT, TASK_SUBJECT, TASK_KEY, TASK_CONTACT, TASK_CUSTOMER_CODE):
+            assert original not in sent
+        for value in renamed.values():
+            assert value in sent
 
     def test_receipt_numbers_keep_leading_zeros(self, setup) -> None:
         salesforce = FakeSalesforce(tasks=[_task("T1", "0012345678-01", "C9")], contacts=[])
