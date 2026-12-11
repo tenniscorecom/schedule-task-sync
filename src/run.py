@@ -220,27 +220,31 @@ WHERE {CONTACT_CUSTOMER_CODE} IN ({soql_list(customer_ids)})
 def create_tasks(salesforce: SalesforceBase, result: list[dict[str, str]]) -> None:
     """「作成対象」の受付にタスクをまとめて作り、判定と作ったタスクの Id を書き込む。
 
-    dry-run 中は作らないので、判定は「作成対象」のまま。
-    一部が断られても残りは作られ、断られた受付は判定と理由を CSV に書く。
+    一部が断られても残りは作られるので、断られた受付だけ判定と理由を書く。
     作り終えたタスクは次の実行で「作成済み（お客様ID）」になるので、そのままやり直せる。
     """
+    if is_dry_run():
+        return  # 作らない。判定は「作成対象」のまま CSV に出る
+
     targets = [row for row in result if row[COL_STATUS] == Status.TO_CREATE]
     records = [
         {TASK_SUBJECT: SCHEDULE_SUBJECT, TASK_CONTACT: row[COL_CONTACT_ID]} for row in targets
     ]
-    failures: dict[int, str] = {}
+    failures: dict[int, str] = {}  # 断られた行の位置 → 理由
     try:
         task_ids = salesforce.insert_many(TASK_OBJECT, records)
     except SalesforceInsertError as error:
         logger.error("%s", error)
-        task_ids = error.record_ids  # 作れた分は Salesforce に残っているので、その Id も書く
+        task_ids = error.record_ids
         failures = dict(error.failures)
-    if is_dry_run():
-        return
-    for index, (row, task_id) in enumerate(zip(targets, task_ids, strict=True)):
-        row[COL_STATUS] = Status.FAILED if index in failures else Status.CREATED
-        row[COL_TASK_ID] = task_id
-        row[COL_ERROR] = failures.get(index, "")
+
+    for index, row in enumerate(targets):
+        if index in failures:
+            row[COL_STATUS] = Status.FAILED
+            row[COL_ERROR] = failures[index]
+        else:
+            row[COL_STATUS] = Status.CREATED
+            row[COL_TASK_ID] = task_ids[index]
 
 
 def soql_list(values: list[str]) -> str:

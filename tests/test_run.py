@@ -88,8 +88,8 @@ class FakeSalesforce:
 
     def insert_many(self, object_name: str, records: list[dict[str, Any]]) -> list[str]:
         """本物と同じく、作れない行があっても残りを作り、最後に例外で知らせる。"""
-        if is_dry_run():
-            return ["DRYRUN"] * len(records)
+        # dry-run 中に呼ばれたら、作らずに確かめるという約束が破れている
+        assert not is_dry_run()
         record_ids: list[str] = []
         failures: list[tuple[int, str]] = []
         for index, data in enumerate(records):
