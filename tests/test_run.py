@@ -232,6 +232,14 @@ class TestCreateTask:
         assert row["コンタクトId"] == "CON1"
         assert row["作成したタスクId"] == "NEW1"
 
+    def test_two_receipts_of_same_customer_get_one_task_each(self, setup) -> None:
+        """同じお客様でも、タスクは受付ごとに作る（ユーザーの判断）。"""
+        salesforce = FakeSalesforce(tasks=[], contacts=[{"Id": "CON1", "CustomerCode__c": "C1"}])
+        result = setup([("0123456789", "C1"), ("0123456780", "C1")], salesforce)
+
+        assert [row["判定"] for row in result] == [Status.CREATED, Status.CREATED]
+        assert len(salesforce.inserted) == 2
+
     def test_no_contact_is_not_created(self, setup) -> None:
         salesforce = FakeSalesforce(tasks=[], contacts=[])
         result = setup([("0123456789", "C1"), ("0123456780", "")], salesforce)
