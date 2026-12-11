@@ -23,9 +23,9 @@ import re
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
-import pandas as pd
 from comken import config, dry_run
 from comken.core.dates.clock import now
+from comken.core.table import Table
 from comken.core.text import normalize
 from comken.exceptions import ComkenError
 from comken.runtime import is_dry_run
@@ -66,6 +66,11 @@ COL_STATUS = "判定"
 COL_CONTACT_ID = "コンタクトId"
 COL_TASK_ID = "作成したタスクId"
 OUTPUT_NAME_FORMAT = "タスク判定_%Y%m%d_%H%M%S.csv"
+# 判定の CSV の列
+OUTPUT_COLUMNS = [COL_RECEIPT_NO, COL_CUSTOMER_ID, COL_STATUS, COL_CONTACT_ID, COL_TASK_ID]
+
+# 受付 1 件。キーは OUTPUT_COLUMNS（read_receipts の時点では受付番号とお客様ID だけ）
+Receipt = dict[str, str]
 
 TASKS_BY_KEY_SOQL = """
 SELECT Id, LinkKey__c, Contact__c
@@ -110,102 +115,106 @@ def run() -> Path:
     return _write_result(result, config.FILES.OUTPUT_FOLDER)
 
 
-def read_receipts(access_path: Path) -> pd.DataFrame:
+def read_receipts(access_path: Path) -> list[Receipt]:
     """Access のクエリから受付番号とお客様ID を読む（比べるための文字列にそろえる）。"""
     with AccessDatabase(access_path) as database:
-        frame = database.read_table(ACCESS_QUERY)
-    missing = [column for column in (COL_RECEIPT_NO, COL_CUSTOMER_ID) if column not in frame]
+        table = database.read_table(ACCESS_QUERY)
+    if len(table) == 0:
+        # 0 件のときは Access から列名が取れないので、列の確認はしない
+        return []
+    missing = [
+        column for column in (COL_RECEIPT_NO, COL_CUSTOMER_ID) if column not in table.columns
+    ]
     if missing:
         raise ComkenError(
             f"Access のクエリ「{ACCESS_QUERY}」に列がありません: {', '.join(missing)}"
             f"（ファイル: {access_path}）。クエリの列名が変わっていないか確認してください"
         )
-    receipts = pd.DataFrame(
-        {
-            COL_RECEIPT_NO: frame[COL_RECEIPT_NO].map(normalize),
-            COL_CUSTOMER_ID: frame[COL_CUSTOMER_ID].map(normalize),
-        }
-    )
-    # パススルーの結合で同じ受付が何行も出ることがある。同じ受付にタスクを 2 つ作らないため
-    return receipts.drop_duplicates().reset_index(drop=True)
+    receipts: list[Receipt] = []
+    seen: set[tuple[str, str]] = set()
+    for row in table:
+        receipt_no = normalize(row[COL_RECEIPT_NO])
+        customer_id = normalize(row[COL_CUSTOMER_ID])
+        # パススルーの結合で同じ受付が何行も出ることがある。同じ受付にタスクを 2 つ作らないため
+        if (receipt_no, customer_id) in seen:
+            continue
+        seen.add((receipt_no, customer_id))
+        receipts.append({COL_RECEIPT_NO: receipt_no, COL_CUSTOMER_ID: customer_id})
+    return receipts
 
 
-def judge(salesforce: SalesforceBase, receipts: pd.DataFrame) -> pd.DataFrame:
-    """受付ごとに判定を付け、作る受付にはコンタクトの Id を付けた表を返す。"""
-    result = receipts.copy()
-    result[COL_STATUS] = ""
-    result[COL_CONTACT_ID] = ""
-    result[COL_TASK_ID] = ""
+def judge(salesforce: SalesforceBase, receipts: list[Receipt]) -> list[Receipt]:
+    """受付ごとに判定を付け、作る受付にはコンタクトの Id を付けた行を返す。"""
+    result = [
+        {**receipt, COL_STATUS: "", COL_CONTACT_ID: "", COL_TASK_ID: ""} for receipt in receipts
+    ]
 
-    linked_by_receipt = _receipts_with_task(salesforce, result[COL_RECEIPT_NO])
-    has_task = result[COL_RECEIPT_NO].isin(linked_by_receipt)
-    is_linked = result[COL_RECEIPT_NO].isin(
-        {receipt_no for receipt_no, linked in linked_by_receipt.items() if linked}
-    )
-    result.loc[has_task & is_linked, COL_STATUS] = Status.MATCHED_BY_KEY
-    # 連携キーはあるのに申し込み顧客に紐付いていない。新しく作ると同じ受付のタスクが
-    # 2 つになるので作らず、人に直してもらう
-    unlinked = has_task & ~is_linked
-    result.loc[unlinked, COL_STATUS] = Status.KEY_WITHOUT_CONTACT
-    if unlinked.any():
+    linked_by_receipt = _receipts_with_task(salesforce, [row[COL_RECEIPT_NO] for row in result])
+    unlinked_count = 0
+    for row in result:
+        linked = linked_by_receipt.get(row[COL_RECEIPT_NO])
+        if linked is None:
+            continue
+        if linked:
+            row[COL_STATUS] = Status.MATCHED_BY_KEY
+        else:
+            # 連携キーはあるのに申し込み顧客に紐付いていない。新しく作ると同じ受付のタスクが
+            # 2 つになるので作らず、人に直してもらう
+            row[COL_STATUS] = Status.KEY_WITHOUT_CONTACT
+            unlinked_count += 1
+    if unlinked_count:
         logger.warning(
             "連携キーのタスクはあるが、コンタクトが紐付いていない受付があります: %d 件"
             "（判定の CSV で「%s」の行を確認してください）",
-            int(unlinked.sum()),
+            unlinked_count,
             Status.KEY_WITHOUT_CONTACT,
         )
 
-    remaining = result[COL_STATUS] == ""
+    remaining = [row for row in result if not row[COL_STATUS]]
     covered_customers = _customers_with_unlinked_task(
-        salesforce, result.loc[remaining, COL_CUSTOMER_ID]
+        salesforce, [row[COL_CUSTOMER_ID] for row in remaining]
     )
-    matched = remaining & result[COL_CUSTOMER_ID].isin(covered_customers)
-    result.loc[matched, COL_STATUS] = Status.MATCHED_BY_CUSTOMER
+    for row in remaining:
+        if row[COL_CUSTOMER_ID] in covered_customers:
+            row[COL_STATUS] = Status.MATCHED_BY_CUSTOMER
 
-    remaining = result[COL_STATUS] == ""
-    contacts = _contact_ids_by_customer(salesforce, result.loc[remaining, COL_CUSTOMER_ID])
-    for index in result.index[remaining]:
-        contact_ids = contacts.get(str(result.at[index, COL_CUSTOMER_ID]), [])
+    remaining = [row for row in result if not row[COL_STATUS]]
+    contacts = _contact_ids_by_customer(salesforce, [row[COL_CUSTOMER_ID] for row in remaining])
+    for row in remaining:
+        contact_ids = contacts.get(row[COL_CUSTOMER_ID], [])
         if not contact_ids:
-            result.at[index, COL_STATUS] = Status.NO_CONTACT
+            row[COL_STATUS] = Status.NO_CONTACT
         elif len(contact_ids) > 1:
             # どのコンタクトが申し込み顧客か決められないので、人に確かめてもらう
-            result.at[index, COL_STATUS] = Status.MANY_CONTACTS
+            row[COL_STATUS] = Status.MANY_CONTACTS
         else:
-            result.at[index, COL_STATUS] = Status.TO_CREATE
-            result.at[index, COL_CONTACT_ID] = contact_ids[0]
+            row[COL_STATUS] = Status.TO_CREATE
+            row[COL_CONTACT_ID] = contact_ids[0]
     return result
 
 
-def create_tasks(salesforce: SalesforceBase, result: pd.DataFrame) -> None:
+def create_tasks(salesforce: SalesforceBase, result: list[Receipt]) -> None:
     """「作成対象」の受付にタスクを作り、判定と作ったタスクの Id を書き込む。
 
     dry-run 中は comken の ``insert`` が作らずにログだけ出すので、判定は「作成対象」のまま残る。
     途中で失敗しても、作り終えたタスクは次の実行で「作成済み（お客様ID）」になるので、
     同じタスクを二重に作らずにやり直せる。
     """
-    targets = result.index[result[COL_STATUS] == Status.TO_CREATE]
-    for index in targets:
+    targets = [row for row in result if row[COL_STATUS] == Status.TO_CREATE]
+    for row in targets:
         task_id = salesforce.insert(
             TASK_OBJECT,
-            {
-                TASK_SUBJECT_FIELD: SCHEDULE_SUBJECT,
-                TASK_CONTACT_FIELD: result.at[index, COL_CONTACT_ID],
-            },
+            {TASK_SUBJECT_FIELD: SCHEDULE_SUBJECT, TASK_CONTACT_FIELD: row[COL_CONTACT_ID]},
         )
         if is_dry_run():
             continue
-        result.at[index, COL_STATUS] = Status.CREATED
-        result.at[index, COL_TASK_ID] = task_id
-        logger.info(
-            "タスクを作りました: 受付番号=%s, タスクId=%s",
-            result.at[index, COL_RECEIPT_NO],
-            task_id,
-        )
+        row[COL_STATUS] = Status.CREATED
+        row[COL_TASK_ID] = task_id
+        logger.info("タスクを作りました: 受付番号=%s, タスクId=%s", row[COL_RECEIPT_NO], task_id)
     logger.info("タスクの作成対象: %d 件", len(targets))
 
 
-def _receipts_with_task(salesforce: SalesforceBase, receipt_numbers: pd.Series) -> dict[str, bool]:
+def _receipts_with_task(salesforce: SalesforceBase, receipt_numbers: list[str]) -> dict[str, bool]:
     """連携キーの先頭10桁で、日程調整依頼タスクがある受付番号を返す。
 
     値は「コンタクトが紐付いたタスクが 1 つでもあるか」。
@@ -223,7 +232,7 @@ def _receipts_with_task(salesforce: SalesforceBase, receipt_numbers: pd.Series) 
     return linked
 
 
-def _customers_with_unlinked_task(salesforce: SalesforceBase, customer_ids: pd.Series) -> set[str]:
+def _customers_with_unlinked_task(salesforce: SalesforceBase, customer_ids: list[str]) -> set[str]:
     """連携キーが使えない日程調整依頼タスクがある、お客様ID（カスタマーコード）を返す。
 
     連携キーが正しく入っているタスクは別の受付のものなので数えない。
@@ -239,7 +248,7 @@ def _customers_with_unlinked_task(salesforce: SalesforceBase, customer_ids: pd.S
 
 
 def _contact_ids_by_customer(
-    salesforce: SalesforceBase, customer_ids: pd.Series
+    salesforce: SalesforceBase, customer_ids: list[str]
 ) -> dict[str, list[str]]:
     """お客様ID（カスタマーコード）ごとのコンタクトの Id を返す。"""
     contacts: dict[str, list[str]] = {}
@@ -268,7 +277,7 @@ def _soql_string(value: str) -> str:
     return f"'{escaped}'"
 
 
-def _write_result(result: pd.DataFrame, output_folder: Path) -> Path:
+def _write_result(result: list[Receipt], output_folder: Path) -> Path:
     """判定を CSV に書いてパスを返す。
 
     dry-run 中も書く。作る前に「どの受付にタスクを作るか」を確かめるための出力なので。
@@ -276,6 +285,6 @@ def _write_result(result: pd.DataFrame, output_folder: Path) -> Path:
     output_folder.mkdir(parents=True, exist_ok=True)
     path = output_folder / now().strftime(OUTPUT_NAME_FORMAT)
     with dry_run(False), CSV(path) as csv_file:
-        csv_file.replace(result)
+        csv_file.replace(Table(OUTPUT_COLUMNS, result))
     logger.info("判定を書きました: %s", path)
     return path

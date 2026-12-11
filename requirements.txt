@@ -1,5 +1,4 @@
 # このプロジェクトが使う外部ライブラリ（参照・記録用）。
 # comken は PyPI に無い。共有サーバーを PYTHONPATH で直接参照する（実行.bat）。
 # ここに書くと pip install -r が失敗するので入れない。
-pandas
 pywin32

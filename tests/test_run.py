@@ -9,9 +9,9 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
 import pytest
 from comken import Config, dry_run
+from comken.core.table import Table
 from comken.exceptions import ComkenError
 from comken.toolbox.csv import CSV
 
@@ -77,7 +77,7 @@ class FakeSalesforce:
 class FakeAccess:
     """``read_table`` で決まった表を返す偽の AccessDatabase。"""
 
-    frame = pd.DataFrame()
+    table = Table([], [])
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -88,8 +88,8 @@ class FakeAccess:
     def __exit__(self, *args: object) -> None:
         return None
 
-    def read_table(self, source: str) -> pd.DataFrame:
-        return self.frame
+    def read_table(self, source: str) -> Table:
+        return self.table
 
 
 def _task(
@@ -116,18 +116,21 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(run_module, "config", Config(config_path))
     monkeypatch.setattr(run_module, "AccessDatabase", FakeAccess)
 
-    def _run(receipts: list[tuple[object, object]], salesforce: FakeSalesforce) -> pd.DataFrame:
-        FakeAccess.frame = pd.DataFrame(receipts, columns=["受付番号", "お客様ID"])
+    def _run(receipts: list[tuple[object, object]], salesforce: FakeSalesforce) -> list[dict]:
+        FakeAccess.table = Table(
+            ["受付番号", "お客様ID"],
+            [{"受付番号": number, "お客様ID": customer} for number, customer in receipts],
+        )
         monkeypatch.setattr(run_module, "SALESFORCE_SITE", lambda: salesforce)
         path = run()
-        with CSV(path, read_only=True, dtype=str) as csv_file:
-            return csv_file.read().fillna("")
+        with CSV(path, read_only=True) as csv_file:
+            return csv_file.read().to_rows()
 
     return _run
 
 
-def _status(result: pd.DataFrame, receipt_no: str) -> str:
-    return str(result.loc[result["受付番号"] == receipt_no, "判定"].iloc[0])
+def _status(result: list[dict], receipt_no: str) -> str:
+    return next(row["判定"] for row in result if row["受付番号"] == receipt_no)
 
 
 class TestMatchByLinkKey:
@@ -208,7 +211,7 @@ class TestCreateTask:
         result = setup([("0123456789", "C1")], salesforce)
 
         assert salesforce.inserted == [("Task2__c", {"Subject__c": SUBJECT, "Contact__c": "CON1"})]
-        row = result.iloc[0]
+        row = result[0]
         assert row["判定"] == Status.CREATED
         assert row["コンタクトId"] == "CON1"
         assert row["作成したタスクId"] == "NEW1"
@@ -239,7 +242,7 @@ class TestCreateTask:
         with dry_run():
             result = setup([("0123456789", "C1")], salesforce)
 
-        row = result.iloc[0]
+        row = result[0]
         assert row["判定"] == Status.TO_CREATE
         assert row["作成したタスクId"] == ""
 
@@ -277,7 +280,14 @@ class TestQueries:
 class TestReadReceipts:
     def test_missing_column_names_the_query(self, tmp_path, monkeypatch) -> None:
         monkeypatch.setattr(run_module, "AccessDatabase", FakeAccess)
-        FakeAccess.frame = pd.DataFrame({"受付番号": ["0123456789"]})
+        FakeAccess.table = Table(["受付番号"], [{"受付番号": "0123456789"}])
 
         with pytest.raises(ComkenError, match="お客様ID"):
             read_receipts(tmp_path / "a.accdb")
+
+    def test_empty_query_has_no_receipts(self, tmp_path, monkeypatch) -> None:
+        """0 件のときは Access から列名が取れないので、列が無いエラーにしない。"""
+        monkeypatch.setattr(run_module, "AccessDatabase", FakeAccess)
+        FakeAccess.table = Table([], [])
+
+        assert read_receipts(tmp_path / "a.accdb") == []
