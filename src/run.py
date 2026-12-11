@@ -27,7 +27,7 @@ from comken import config, dry_run
 from comken.core.dates.clock import now
 from comken.core.table import Table
 from comken.core.text import normalize
-from comken.exceptions import ComkenError
+from comken.exceptions import ComkenError, SalesforceInsertError
 from comken.runtime import is_dry_run
 from comken.toolbox.access import AccessDatabase
 from comken.toolbox.csv import CSV
@@ -65,9 +65,17 @@ QUERY_CHUNK_SIZE = 100
 COL_STATUS = "判定"
 COL_CONTACT_ID = "コンタクトId"
 COL_TASK_ID = "作成したタスクId"
+COL_ERROR = "作れなかった理由"
 OUTPUT_NAME_FORMAT = "タスク判定_%Y%m%d_%H%M%S.csv"
 # 判定の CSV の列
-OUTPUT_COLUMNS = [COL_RECEIPT_NO, COL_CUSTOMER_ID, COL_STATUS, COL_CONTACT_ID, COL_TASK_ID]
+OUTPUT_COLUMNS = [
+    COL_RECEIPT_NO,
+    COL_CUSTOMER_ID,
+    COL_STATUS,
+    COL_CONTACT_ID,
+    COL_TASK_ID,
+    COL_ERROR,
+]
 
 # 受付 1 件。キーは OUTPUT_COLUMNS（read_receipts の時点では受付番号とお客様ID だけ）
 Receipt = dict[str, str]
@@ -101,6 +109,7 @@ class Status:
     MATCHED_BY_CUSTOMER = "作成済み（お客様ID）"
     TO_CREATE = "作成対象（dry-run のため作っていない）"
     CREATED = "作成した"
+    FAILED = "作れなかった"
     NO_CONTACT = "コンタクトが無い"
     MANY_CONTACTS = "コンタクトが複数ある"
 
@@ -146,7 +155,8 @@ def read_receipts(access_path: Path) -> list[Receipt]:
 def judge(salesforce: SalesforceBase, receipts: list[Receipt]) -> list[Receipt]:
     """受付ごとに判定を付け、作る受付にはコンタクトの Id を付けた行を返す。"""
     result = [
-        {**receipt, COL_STATUS: "", COL_CONTACT_ID: "", COL_TASK_ID: ""} for receipt in receipts
+        {**receipt, COL_STATUS: "", COL_CONTACT_ID: "", COL_TASK_ID: "", COL_ERROR: ""}
+        for receipt in receipts
     ]
 
     linked_by_receipt = _receipts_with_task(salesforce, [row[COL_RECEIPT_NO] for row in result])
@@ -194,24 +204,38 @@ def judge(salesforce: SalesforceBase, receipts: list[Receipt]) -> list[Receipt]:
 
 
 def create_tasks(salesforce: SalesforceBase, result: list[Receipt]) -> None:
-    """「作成対象」の受付にタスクを作り、判定と作ったタスクの Id を書き込む。
+    """「作成対象」の受付にタスクをまとめて作り、判定と作ったタスクの Id を書き込む。
 
-    dry-run 中は comken の ``insert`` が作らずにログだけ出すので、判定は「作成対象」のまま残る。
-    途中で失敗しても、作り終えたタスクは次の実行で「作成済み（お客様ID）」になるので、
+    dry-run 中は comken の ``insert_many`` が作らずにログだけ出すので、
+    判定は「作成対象」のまま残る。
+    一部が作れなくても残りは作られ、作れなかった行は判定と理由を CSV に書く。
+    途中で止まっても、作り終えたタスクは次の実行で「作成済み（お客様ID）」になるので、
     同じタスクを二重に作らずにやり直せる。
     """
     targets = [row for row in result if row[COL_STATUS] == Status.TO_CREATE]
-    for row in targets:
-        task_id = salesforce.insert(
-            TASK_OBJECT,
-            {TASK_SUBJECT_FIELD: SCHEDULE_SUBJECT, TASK_CONTACT_FIELD: row[COL_CONTACT_ID]},
-        )
-        if is_dry_run():
-            continue
-        row[COL_STATUS] = Status.CREATED
-        row[COL_TASK_ID] = task_id
-        logger.info("タスクを作りました: 受付番号=%s, タスクId=%s", row[COL_RECEIPT_NO], task_id)
     logger.info("タスクの作成対象: %d 件", len(targets))
+    records = [
+        {TASK_SUBJECT_FIELD: SCHEDULE_SUBJECT, TASK_CONTACT_FIELD: row[COL_CONTACT_ID]}
+        for row in targets
+    ]
+    failures: dict[int, str] = {}
+    try:
+        task_ids = salesforce.insert_many(TASK_OBJECT, records)
+    except SalesforceInsertError as error:
+        # 作れた分は Salesforce に残っているので、その Id も CSV に書く
+        logger.error("%s", error)
+        task_ids = error.record_ids
+        failures = dict(error.failures)
+    if is_dry_run():
+        return
+    for index, (row, task_id) in enumerate(zip(targets, task_ids, strict=True)):
+        if index in failures:
+            row[COL_STATUS] = Status.FAILED
+            row[COL_ERROR] = failures[index]
+        else:
+            row[COL_STATUS] = Status.CREATED
+            row[COL_TASK_ID] = task_id
+    logger.info("タスクを作りました: %d 件", len(targets) - len(failures))
 
 
 def _receipts_with_task(salesforce: SalesforceBase, receipt_numbers: list[str]) -> dict[str, bool]:

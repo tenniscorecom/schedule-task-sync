@@ -12,7 +12,8 @@ from typing import Any
 import pytest
 from comken import Config, dry_run
 from comken.core.table import Table
-from comken.exceptions import ComkenError
+from comken.exceptions import ComkenError, SalesforceInsertError
+from comken.runtime import is_dry_run
 from comken.toolbox.csv import CSV
 
 import src.run as run_module
@@ -30,6 +31,8 @@ class FakeSalesforce:
         self.contacts = contacts
         self.soqls: list[str] = []
         self.inserted: list[tuple[str, dict[str, Any]]] = []
+        # このコンタクトに紐付けるタスクは Salesforce に断られる
+        self.rejected_contacts: set[str] = set()
 
     def __enter__(self) -> "FakeSalesforce":
         return self
@@ -69,9 +72,22 @@ class FakeSalesforce:
                     "Contact__r.CustomerCode__c": task["CustomerCode"],
                 }
 
-    def insert(self, object_name: str, data: dict[str, Any]) -> str:
-        self.inserted.append((object_name, data))
-        return f"NEW{len(self.inserted)}"
+    def insert_many(self, object_name: str, records: list[dict[str, Any]]) -> list[str]:
+        """本物と同じく、作れない行があっても残りを作り、最後に例外で知らせる。"""
+        if is_dry_run():
+            return ["DRYRUN"] * len(records)
+        record_ids: list[str] = []
+        failures: list[tuple[int, str]] = []
+        for index, data in enumerate(records):
+            if data.get("Contact__c") in self.rejected_contacts:
+                record_ids.append("")
+                failures.append((index, "FIELD_INTEGRITY_EXCEPTION: 作れません"))
+                continue
+            self.inserted.append((object_name, data))
+            record_ids.append(f"NEW{len(self.inserted)}")
+        if failures:
+            raise SalesforceInsertError(object_name, record_ids, failures)
+        return record_ids
 
 
 class FakeAccess:
@@ -236,6 +252,25 @@ class TestCreateTask:
 
         assert _status(result, "0123456789") == Status.MANY_CONTACTS
         assert salesforce.inserted == []
+
+    def test_rejected_task_is_reported_and_others_are_created(self, setup) -> None:
+        salesforce = FakeSalesforce(
+            tasks=[],
+            contacts=[
+                {"Id": "CON1", "CustomerCode__c": "C1"},
+                {"Id": "CON2", "CustomerCode__c": "C2"},
+            ],
+        )
+        salesforce.rejected_contacts = {"CON1"}
+        result = setup([("0123456789", "C1"), ("0123456780", "C2")], salesforce)
+
+        rejected = next(row for row in result if row["受付番号"] == "0123456789")
+        assert rejected["判定"] == Status.FAILED
+        assert "FIELD_INTEGRITY_EXCEPTION" in rejected["作れなかった理由"]
+        assert rejected["作成したタスクId"] == ""
+        created = next(row for row in result if row["受付番号"] == "0123456780")
+        assert created["判定"] == Status.CREATED
+        assert created["作成したタスクId"] == "NEW1"
 
     def test_dry_run_keeps_status_to_create_and_still_writes_csv(self, setup) -> None:
         salesforce = FakeSalesforce(tasks=[], contacts=[{"Id": "CON1", "CustomerCode__c": "C1"}])
