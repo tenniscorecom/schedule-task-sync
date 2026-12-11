@@ -2,7 +2,7 @@
 無い受付にはタスクを作る。
 
 受付 100 件ずつ、その分のタスクとコンタクトを Salesforce から取り、受付ごとに判定する
-（判定の順は ``decide`` と README の表）。判定は CSV に書く（dry-run 中も書く）。
+（判定の順は ``decide`` と README の表）。人が見るべき受付は 1 件ずつログに出す。
 """
 
 import logging
@@ -11,14 +11,11 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from comken import config, dry_run
-from comken.core.dates.clock import now
-from comken.core.table import Table
+from comken import config
 from comken.core.text import normalize
 from comken.exceptions import ComkenError, SalesforceInsertError
 from comken.runtime import is_dry_run
 from comken.toolbox.access import AccessDatabase
-from comken.toolbox.csv import CSV
 from comken.toolbox.salesforce.client import SalesforceBase
 from comken.toolbox.salesforce.sites import Solution
 
@@ -51,24 +48,9 @@ INVALID_KEYS = frozenset({"", "9" * 12, "9" * 10, "01"})
 # 1 回の SOQL に並べる受付の数。SOQL は URL に載るので、長くしすぎると Salesforce に断られる
 CHUNK_SIZE = 100
 
-# ── 出力（判定の CSV）──
-COL_STATUS = "判定"
-COL_CONTACT_ID = "コンタクトId"
-COL_TASK_ID = "作成したタスクId"
-COL_ERROR = "作れなかった理由"
-OUTPUT_COLUMNS = [
-    COL_RECEIPT_NO,
-    COL_CUSTOMER_ID,
-    COL_STATUS,
-    COL_CONTACT_ID,
-    COL_TASK_ID,
-    COL_ERROR,
-]
-OUTPUT_NAME_FORMAT = "タスク判定_%Y%m%d_%H%M%S.csv"
-
 
 class Status:
-    """受付ごとの判定。CSV の「判定」列にこの文字が入る。"""
+    """受付ごとの判定。"""
 
     MATCHED_BY_KEY = "作成済み（連携キー）"
     KEY_WITHOUT_CONTACT = "要確認（連携キーのタスクにコンタクトが無い）"
@@ -80,47 +62,53 @@ class Status:
     FAILED = "作れなかった"
 
 
+# 1 件ずつログに出さない判定（タスクがもうあって、何もしなくてよい受付）
+QUIET_STATUSES = frozenset({Status.MATCHED_BY_KEY, Status.MATCHED_BY_CUSTOMER})
+# タスクを作る・作った判定。これと QUIET_STATUSES 以外は、人が確かめて直す受付
+WORK_STATUSES = frozenset({Status.TO_CREATE, Status.CREATED})
+
+
 @dataclass(frozen=True)
 class Task:
-    """Salesforce の日程調整依頼タスクのうち、判定に使うところ。"""
+    """Salesforce のタスク2 のうち、判定に使うところ。"""
 
     key: str  # 連携キー
+    subject: str  # 件名
     has_contact: bool  # コンタクトが紐付いているか
     customer_id: str  # 紐付いたコンタクトのカスタマーコード
 
 
-def run() -> Path:
-    """受付とタスクを突き合わせ、足りないタスクを作り、判定の CSV のパスを返す。"""
+@dataclass
+class Judgement:
+    """受付 1 件の判定。"""
+
+    receipt_no: str
+    customer_id: str
+    status: str
+    contact_id: str = ""  # タスクを紐付けるコンタクト
+    task_id: str = ""  # 作ったタスク
+    error: str = ""  # 作れなかった理由
+
+
+def run() -> list[Judgement]:
+    """受付とタスクを突き合わせ、足りないタスクを作り、受付ごとの判定を返す。"""
     receipts = read_receipts(config.FILES.ACCESS_PATH)
     logger.info("受付を読みました: %d 件", len(receipts))
 
-    result: list[dict[str, str]] = []
+    result: list[Judgement] = []
     with SALESFORCE_SITE(sandbox=SALESFORCE_SANDBOX) as salesforce:
         for start in range(0, len(receipts), CHUNK_SIZE):
             chunk = receipts[start : start + CHUNK_SIZE]
             tasks = find_tasks(salesforce, chunk)
+            schedule_tasks = [task for task in tasks if SCHEDULE_SUBJECT in task.subject]
             contacts = find_contacts(salesforce, [customer_id for _, customer_id in chunk])
             for receipt_no, customer_id in chunk:
-                status, contact_id = decide(receipt_no, customer_id, tasks, contacts)
-                result.append(
-                    {
-                        COL_RECEIPT_NO: receipt_no,
-                        COL_CUSTOMER_ID: customer_id,
-                        COL_STATUS: status,
-                        COL_CONTACT_ID: contact_id,
-                    }
-                )
+                status, contact_id = decide(receipt_no, customer_id, schedule_tasks, contacts)
+                result.append(Judgement(receipt_no, customer_id, status, contact_id))
         create_tasks(salesforce, result)
 
-    counts = Counter(row[COL_STATUS] for row in result)
-    for status, count in counts.items():
-        logger.info("%s: %d 件", status, count)
-    if counts[Status.KEY_WITHOUT_CONTACT]:
-        logger.warning(
-            "「%s」の受付があります。判定の CSV で確かめ、タスクにコンタクトを紐付けてください",
-            Status.KEY_WITHOUT_CONTACT,
-        )
-    return write_result(result, config.FILES.OUTPUT_FOLDER)
+    log_result(result)
+    return result
 
 
 def read_receipts(access_path: Path) -> list[tuple[str, str]]:
@@ -173,7 +161,10 @@ def decide(
 
 
 def find_tasks(salesforce: SalesforceBase, receipts: list[tuple[str, str]]) -> list[Task]:
-    """受付番号（連携キーの先頭10桁）かお客様ID に当たる、日程調整依頼タスクを取る。"""
+    """受付番号（連携キーの先頭10桁）かお客様ID に当たるタスクを、件名を問わず取る。
+
+    件名では絞らない。日程調整依頼以外のタスク（電話コンサルなど）も、あとで判定に使うため。
+    """
     # 数字10桁でない受付番号は連携キーと一致しようがない（LIKE に入れると _ などが
     # ワイルドカードとして働くので、数字10桁だけを並べる）
     conditions = [
@@ -187,14 +178,14 @@ def find_tasks(salesforce: SalesforceBase, receipts: list[tuple[str, str]]) -> l
     if not conditions:
         return []
     rows = salesforce.query_rows(f"""
-SELECT {TASK_KEY}, {TASK_CONTACT}, {TASK_CUSTOMER_CODE}
+SELECT {TASK_KEY}, {TASK_SUBJECT}, {TASK_CONTACT}, {TASK_CUSTOMER_CODE}
 FROM {TASK_OBJECT}
-WHERE {TASK_SUBJECT} LIKE '%{SCHEDULE_SUBJECT}%'
-AND ({" OR ".join(conditions)})
+WHERE {" OR ".join(conditions)}
 """)
     return [
         Task(
             key=str(row.get(TASK_KEY, "")).strip(),
+            subject=str(row.get(TASK_SUBJECT, "")),
             has_contact=bool(row.get(TASK_CONTACT)),
             customer_id=normalize(row.get(TASK_CUSTOMER_CODE)),
         )
@@ -217,19 +208,17 @@ WHERE {CONTACT_CUSTOMER_CODE} IN ({soql_list(customer_ids)})
     return contacts
 
 
-def create_tasks(salesforce: SalesforceBase, result: list[dict[str, str]]) -> None:
+def create_tasks(salesforce: SalesforceBase, result: list[Judgement]) -> None:
     """「作成対象」の受付にタスクをまとめて作り、判定と作ったタスクの Id を書き込む。
 
     一部が断られても残りは作られるので、断られた受付だけ判定と理由を書く。
     作り終えたタスクは次の実行で「作成済み（お客様ID）」になるので、そのままやり直せる。
     """
     if is_dry_run():
-        return  # 作らない。判定は「作成対象」のまま CSV に出る
+        return  # 作らない。判定は「作成対象」のままログに出る
 
-    targets = [row for row in result if row[COL_STATUS] == Status.TO_CREATE]
-    records = [
-        {TASK_SUBJECT: SCHEDULE_SUBJECT, TASK_CONTACT: row[COL_CONTACT_ID]} for row in targets
-    ]
+    targets = [row for row in result if row.status == Status.TO_CREATE]
+    records = [{TASK_SUBJECT: SCHEDULE_SUBJECT, TASK_CONTACT: row.contact_id} for row in targets]
     failures: dict[int, str] = {}  # 断られた行の位置 → 理由
     try:
         task_ids = salesforce.insert_many(TASK_OBJECT, records)
@@ -240,28 +229,36 @@ def create_tasks(salesforce: SalesforceBase, result: list[dict[str, str]]) -> No
 
     for index, row in enumerate(targets):
         if index in failures:
-            row[COL_STATUS] = Status.FAILED
-            row[COL_ERROR] = failures[index]
+            row.status = Status.FAILED
+            row.error = failures[index]
         else:
-            row[COL_STATUS] = Status.CREATED
-            row[COL_TASK_ID] = task_ids[index]
+            row.status = Status.CREATED
+            row.task_id = task_ids[index]
+
+
+def log_result(result: list[Judgement]) -> None:
+    """何もしなくてよい受付以外を 1 件ずつ、最後に判定ごとの件数をログに出す。
+
+    作る・作った受付は INFO、人が確かめて直す受付は WARNING で出す。
+    """
+    for row in result:
+        if row.status in QUIET_STATUSES:
+            continue
+        level = logging.INFO if row.status in WORK_STATUSES else logging.WARNING
+        detail = row.task_id or row.contact_id or row.error
+        logger.log(
+            level,
+            "%s: 受付番号 %s / お客様ID %s %s",
+            row.status,
+            row.receipt_no,
+            row.customer_id,
+            detail,
+        )
+    for status, count in Counter(row.status for row in result).items():
+        logger.info("[件数] %s: %d 件", status, count)
 
 
 def soql_list(values: list[str]) -> str:
     """値を SOQL の IN に並べる形（'A', 'B'）にする（\\ と ' はエスケープする）。"""
     escaped = (value.replace("\\", "\\\\").replace("'", "\\'") for value in dict.fromkeys(values))
     return ", ".join(f"'{value}'" for value in escaped)
-
-
-def write_result(result: list[dict[str, str]], output_folder: Path) -> Path:
-    """判定を CSV に書いてパスを返す。
-
-    dry-run 中も書く。作る前に「どの受付にタスクを作るか」を確かめるための出力なので。
-    """
-    output_folder.mkdir(parents=True, exist_ok=True)
-    path = output_folder / now().strftime(OUTPUT_NAME_FORMAT)
-    rows = [{column: row.get(column, "") for column in OUTPUT_COLUMNS} for row in result]
-    with dry_run(False), CSV(path) as csv_file:
-        csv_file.replace(Table(OUTPUT_COLUMNS, rows))
-    logger.info("判定を書きました: %s", path)
-    return path

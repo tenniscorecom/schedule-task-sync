@@ -14,7 +14,6 @@ from comken import Config, dry_run
 from comken.core.table import Table
 from comken.exceptions import ComkenError, SalesforceInsertError
 from comken.runtime import is_dry_run
-from comken.toolbox.csv import CSV
 
 import src.run as run_module
 from src.run import (
@@ -25,6 +24,7 @@ from src.run import (
     TASK_KEY,
     TASK_OBJECT,
     TASK_SUBJECT,
+    Judgement,
     Status,
     read_receipts,
     run,
@@ -79,6 +79,7 @@ class FakeSalesforce:
             # SELECT に書いていない項目は返らない（書き忘れをテストで見つけるため）
             for field, value in (
                 (TASK_KEY, task["Key"]),
+                (TASK_SUBJECT, task["Subject"]),
                 (TASK_CONTACT, task["Contact"]),
                 (TASK_CUSTOMER_CODE, task["CustomerCode"]),
             ):
@@ -163,30 +164,29 @@ def _task(
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
-    """config・Access・Salesforce を差し替え、run() を呼んで判定の表を返す関数を渡す。"""
+    """config・Access・Salesforce を差し替え、run() を呼んで判定を返す関数を渡す。"""
     config_path = tmp_path / "config.ini"
-    config_path.write_text(
-        f"[FILES]\nACCESS_PATH = {tmp_path / 'a.accdb'}\nOUTPUT_FOLDER = {tmp_path / 'out'}\n",
-        encoding="utf-8",
-    )
+    config_path.write_text(f"[FILES]\nACCESS_PATH = {tmp_path / 'a.accdb'}\n", encoding="utf-8")
     monkeypatch.setattr(run_module, "config", Config(config_path))
     monkeypatch.setattr(run_module, "AccessDatabase", FakeAccess)
 
-    def _run(receipts: list[tuple[object, object]], salesforce: FakeSalesforce) -> list[dict]:
+    def _run(receipts: list[tuple[object, object]], salesforce: FakeSalesforce) -> list[Judgement]:
         FakeAccess.table = Table(
             ["受付番号", "お客様ID"],
             [{"受付番号": number, "お客様ID": customer} for number, customer in receipts],
         )
         monkeypatch.setattr(run_module, "SALESFORCE_SITE", lambda **_: salesforce)
-        path = run()
-        with CSV(path, read_only=True) as csv_file:
-            return csv_file.read().to_rows()
+        return run()
 
     return _run
 
 
-def _status(result: list[dict], receipt_no: str) -> str:
-    return next(row["判定"] for row in result if row["受付番号"] == receipt_no)
+def _row(result: list[Judgement], receipt_no: str) -> Judgement:
+    return next(row for row in result if row.receipt_no == receipt_no)
+
+
+def _status(result: list[Judgement], receipt_no: str) -> str:
+    return _row(result, receipt_no).status
 
 
 class TestMatchByLinkKey:
@@ -206,6 +206,19 @@ class TestMatchByLinkKey:
 
         assert _status(result, "0123456789") == Status.CREATED
 
+    def test_tasks_are_fetched_without_subject_filter(self, setup) -> None:
+        """件名は SOQL で絞らない（電話コンサルなどもあとで使うため）。判定は日程調整依頼だけ。"""
+        salesforce = FakeSalesforce(
+            tasks=[_task("T1", "0123456789-01", "C1", subject="電話コンサル")],
+            contacts=[{"Id": "CON1", "CustomerCode": "C1"}],
+        )
+        result = setup([("0123456789", "C1")], salesforce)
+
+        task_soqls = [soql for soql in salesforce.soqls if f"FROM {TASK_OBJECT}" in soql]
+        assert task_soqls
+        assert all(f"{TASK_SUBJECT} LIKE" not in soql for soql in task_soqls)
+        assert _status(result, "0123456789") == Status.CREATED
+
     def test_link_key_task_without_contact_is_warned_and_not_created(self, setup, caplog) -> None:
         salesforce = FakeSalesforce(
             tasks=[_task("T1", "0123456789-01", "C1", contact="")],
@@ -215,7 +228,13 @@ class TestMatchByLinkKey:
 
         assert _status(result, "0123456789") == Status.KEY_WITHOUT_CONTACT
         assert salesforce.inserted == []
-        assert f"「{Status.KEY_WITHOUT_CONTACT}」の受付があります" in caplog.text
+        warnings = [
+            record.getMessage() for record in caplog.records if record.levelname == "WARNING"
+        ]
+        assert any(
+            Status.KEY_WITHOUT_CONTACT in message and "0123456789" in message
+            for message in warnings
+        )
 
     def test_one_linked_task_is_enough(self, setup) -> None:
         """同じ連携キーのタスクが複数あり、1 つでもコンタクトが付いていれば作成済み。"""
@@ -268,16 +287,16 @@ class TestCreateTask:
 
         assert salesforce.inserted == [(TASK_OBJECT, {TASK_SUBJECT: SUBJECT, TASK_CONTACT: "CON1"})]
         row = result[0]
-        assert row["判定"] == Status.CREATED
-        assert row["コンタクトId"] == "CON1"
-        assert row["作成したタスクId"] == "NEW1"
+        assert row.status == Status.CREATED
+        assert row.contact_id == "CON1"
+        assert row.task_id == "NEW1"
 
     def test_two_receipts_of_same_customer_get_one_task_each(self, setup) -> None:
         """同じお客様でも、タスクは受付ごとに作る（ユーザーの判断）。"""
         salesforce = FakeSalesforce(tasks=[], contacts=[{"Id": "CON1", "CustomerCode": "C1"}])
         result = setup([("0123456789", "C1"), ("0123456780", "C1")], salesforce)
 
-        assert [row["判定"] for row in result] == [Status.CREATED, Status.CREATED]
+        assert [row.status for row in result] == [Status.CREATED, Status.CREATED]
         assert len(salesforce.inserted) == 2
 
     def test_no_contact_is_not_created(self, setup) -> None:
@@ -312,22 +331,21 @@ class TestCreateTask:
         salesforce.rejected_contacts = {"CON1"}
         result = setup([("0123456789", "C1"), ("0123456780", "C2")], salesforce)
 
-        rejected = next(row for row in result if row["受付番号"] == "0123456789")
-        assert rejected["判定"] == Status.FAILED
-        assert "FIELD_INTEGRITY_EXCEPTION" in rejected["作れなかった理由"]
-        assert rejected["作成したタスクId"] == ""
-        created = next(row for row in result if row["受付番号"] == "0123456780")
-        assert created["判定"] == Status.CREATED
-        assert created["作成したタスクId"] == "NEW1"
+        rejected = _row(result, "0123456789")
+        assert rejected.status == Status.FAILED
+        assert "FIELD_INTEGRITY_EXCEPTION" in rejected.error
+        assert rejected.task_id == ""
+        created = _row(result, "0123456780")
+        assert created.status == Status.CREATED
+        assert created.task_id == "NEW1"
 
-    def test_dry_run_keeps_status_to_create_and_still_writes_csv(self, setup) -> None:
+    def test_dry_run_keeps_status_to_create(self, setup) -> None:
         salesforce = FakeSalesforce(tasks=[], contacts=[{"Id": "CON1", "CustomerCode": "C1"}])
         with dry_run():
             result = setup([("0123456789", "C1")], salesforce)
 
-        row = result[0]
-        assert row["判定"] == Status.TO_CREATE
-        assert row["作成したタスクId"] == ""
+        assert result[0].status == Status.TO_CREATE
+        assert result[0].task_id == ""
 
     def test_duplicate_access_rows_create_one_task(self, setup) -> None:
         salesforce = FakeSalesforce(tasks=[], contacts=[{"Id": "CON1", "CustomerCode": "C1"}])

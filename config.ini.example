@@ -3,5 +3,3 @@
 [FILES]
 ; 受付を読む Access ファイル（Oracle へのパススルークエリが入っているもの）
 ACCESS_PATH = ./受付.accdb
-; 判定の CSV を書くフォルダ
-OUTPUT_FOLDER = ./output

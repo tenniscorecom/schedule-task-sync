@@ -1,7 +1,7 @@
 """schedule-task-sync のエントリポイント。
 
-既定は dry-run（Salesforce にタスクを作らず、判定の CSV だけ書く）。
-CSV で「作成対象」を確かめてから、本番では ``IS_DRY_RUN`` を False にして動かす。
+既定は dry-run（Salesforce にタスクを作らず、判定をログに出すだけ）。
+ログで「作成対象」を確かめてから、本番では ``IS_DRY_RUN`` を False にして動かす。
 """
 
 import logging
