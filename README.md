@@ -36,7 +36,7 @@ Salesforce へは、受付にあるキーだけを `IN` / `LIKE` で 100 件ず�
 
 Access のクエリ名と列名、Salesforce の API 名（仮の名前）は `src/run.py` の先頭にあります。
 API 名を直すときは `__c` で検索して、SOQL の文字列と定数の両方を直します。
-接続する組織は `SALESFORCE_SITE`（既定はサンドボックス）です。
+接続する組織は `SALESFORCE_SITE`、サンドボックスにつなぐかは `SALESFORCE_SANDBOX`（既定は `True`）です。
 
 ## 実行
 

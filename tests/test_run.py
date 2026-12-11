@@ -137,7 +137,7 @@ def setup(tmp_path, monkeypatch):
             ["受付番号", "お客様ID"],
             [{"受付番号": number, "お客様ID": customer} for number, customer in receipts],
         )
-        monkeypatch.setattr(run_module, "SALESFORCE_SITE", lambda: salesforce)
+        monkeypatch.setattr(run_module, "SALESFORCE_SITE", lambda **_: salesforce)
         path = run()
         with CSV(path, read_only=True) as csv_file:
             return csv_file.read().to_rows()

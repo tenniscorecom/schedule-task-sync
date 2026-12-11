@@ -32,12 +32,13 @@ from comken.runtime import is_dry_run
 from comken.toolbox.access import AccessDatabase
 from comken.toolbox.csv import CSV
 from comken.toolbox.salesforce.client import SalesforceBase
-from comken.toolbox.salesforce.sites import SolutionSandbox
+from comken.toolbox.salesforce.sites import Solution
 
 logger = logging.getLogger(__name__)
 
-# 接続する組織。本番で動かすときは Solution に替える
-SALESFORCE_SITE = SolutionSandbox
+# 接続する組織。本番で動かすときは SALESFORCE_SANDBOX を False にする
+SALESFORCE_SITE = Solution
+SALESFORCE_SANDBOX = True
 
 # ── Access ──
 # TODO: 実際の保存済みクエリ名に直す
@@ -118,7 +119,7 @@ def run() -> Path:
     """受付とタスクを突き合わせ、足りないタスクを作り、判定の CSV のパスを返す。"""
     receipts = read_receipts(config.FILES.ACCESS_PATH)
     logger.info("受付を読みました: %d 件", len(receipts))
-    with SALESFORCE_SITE() as salesforce:
+    with SALESFORCE_SITE(sandbox=SALESFORCE_SANDBOX) as salesforce:
         result = judge(salesforce, receipts)
         create_tasks(salesforce, result)
     return _write_result(result, config.FILES.OUTPUT_FOLDER)
