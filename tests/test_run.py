@@ -21,7 +21,7 @@ from src.run import (
     CONTACT_CUSTOMER_CODE,
     SCHEDULE_SUBJECT,
     TASK_CONTACT,
-    TASK_CONTACT_RELATION,
+    TASK_CUSTOMER_CODE,
     TASK_KEY,
     TASK_OBJECT,
     TASK_SUBJECT,
@@ -31,7 +31,6 @@ from src.run import (
 )
 
 SUBJECT = SCHEDULE_SUBJECT
-TASK_CUSTOMER_CODE = f"{TASK_CONTACT_RELATION}.{CONTACT_CUSTOMER_CODE}"
 
 
 class FakeSalesforce:
@@ -216,7 +215,7 @@ class TestMatchByLinkKey:
 
         assert _status(result, "0123456789") == Status.KEY_WITHOUT_CONTACT
         assert salesforce.inserted == []
-        assert "コンタクトが紐付いていない受付があります: 1 件" in caplog.text
+        assert f"「{Status.KEY_WITHOUT_CONTACT}」の受付があります" in caplog.text
 
     def test_one_linked_task_is_enough(self, setup) -> None:
         """同じ連携キーのタスクが複数あり、1 つでもコンタクトが付いていれば作成済み。"""
@@ -340,7 +339,7 @@ class TestCreateTask:
 
 class TestQueries:
     def test_queries_are_split_into_chunks(self, setup, monkeypatch) -> None:
-        monkeypatch.setattr(run_module, "QUERY_CHUNK_SIZE", 2)
+        monkeypatch.setattr(run_module, "CHUNK_SIZE", 2)
         salesforce = FakeSalesforce(tasks=[], contacts=[])
         receipts = [(f"000000000{index}", f"C{index}") for index in range(5)]
         setup(receipts, salesforce)
@@ -355,8 +354,9 @@ class TestQueries:
             "TASK_SUBJECT": "Renamed2__c",
             "TASK_KEY": "Renamed3__c",
             "TASK_CONTACT": "Renamed4__c",
-            "TASK_CONTACT_RELATION": "Renamed5__r",
             "CONTACT_CUSTOMER_CODE": "Renamed6__c",
+            # 本物は TASK_CONTACT から組み立てる（モジュールを読み込んだときに決まる）
+            "TASK_CUSTOMER_CODE": "Renamed4__r.Renamed6__c",
         }
         for name, value in renamed.items():
             monkeypatch.setattr(run_module, name, value)

@@ -37,6 +37,7 @@
 
 Access のクエリ名と列名、Salesforce の API 名（仮の名前）は `src/run.py` の先頭にあります。
 API 名は定数にだけ書いてあり、SOQL も作るレコードもテストも定数から組み立てるので、定数だけを直せば全部変わります。
+タスクからコンタクトをたどる `Contact__r` は、参照項目 `TASK_CONTACT` の `__c` を `__r` にして組み立てます（Salesforce の既定のリレーション名）。
 接続する組織は `SALESFORCE_SITE`、サンドボックスにつなぐかは `SALESFORCE_SANDBOX`（既定は `True`）です。
 
 ## 実行
