@@ -1,0 +1,158 @@
+"""テスト用の偽の Access と Salesforce。
+
+偽の Salesforce は受け取った SOQL の IN / LIKE の値で絞って返すので、SOQL の組み立て
+（分割・引用符）も一緒に確かめられる。API 名は src/salesforce.py の定数から読む。
+"""
+
+import re
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any, ClassVar
+
+from comken.core.table import Table
+from comken.exceptions import SalesforceInsertError
+from comken.runtime import is_dry_run
+
+from src.access import (
+    LEAD_DAYS_MASTER,
+    OWNER_MASTER,
+    RECEIPT_QUERY,
+    TEAM_MASTER,
+    WORK_COMPANY_MASTER,
+    Master,
+)
+from src.decide import SCHEDULE_SUBJECT as SUBJECT
+from src.salesforce import (
+    CONTACT_CUSTOMER_CODE,
+    TASK_CONTACT,
+    TASK_CUSTOMER_CODE,
+    TASK_KEY,
+    TASK_OBJECT,
+    TASK_SUBJECT,
+)
+
+
+class FakeSalesforce:
+    """``query_rows`` と ``insert_many`` だけを持つ偽の Salesforce。
+
+    API 名は src/run.py の定数から読むので、定数を実名に直してもテストはそのまま通る。
+    """
+
+    def __init__(self, *, tasks: list[dict[str, str]], contacts: list[dict[str, str]]) -> None:
+        # tasks: {"Id", "Subject", "Key", "Contact", "CustomerCode"}（_task() で作る）
+        # contacts: {"Id", "CustomerCode"}
+        self.tasks = tasks
+        self.contacts = contacts
+        self.soqls: list[str] = []
+        self.inserted: list[tuple[str, dict[str, Any]]] = []
+        # このコンタクトに紐付けるタスクは Salesforce に断られる
+        self.rejected_contacts: set[str] = set()
+
+    def __enter__(self) -> "FakeSalesforce":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+    def query_rows(self, soql: str) -> Iterator[dict[str, Any]]:
+        self.soqls.append(soql)
+        in_list = re.search(r"IN \((.*)\)", soql)
+        values = set(re.findall(r"'([^']*)'", in_list.group(1))) if in_list else set()
+        select = soql.split("FROM")[0]
+        if "FROM Contact\n" in soql:
+            for contact in self.contacts:
+                if contact["CustomerCode"] in values:
+                    yield {"Id": contact["Id"], CONTACT_CUSTOMER_CODE: contact["CustomerCode"]}
+            return
+        assert f"FROM {TASK_OBJECT}\n" in soql
+        # 件名の条件が SOQL に無ければ絞らない（条件の書き忘れをテストで見つけるため）
+        is_subject_filtered = f"{TASK_SUBJECT} LIKE '%{SUBJECT}%'" in soql
+        prefixes = re.findall(rf"{TASK_KEY} LIKE '(\d+)%'", soql)
+        for task in self.tasks:
+            if is_subject_filtered and SUBJECT not in task["Subject"]:
+                continue
+            by_key = any(task["Key"].startswith(prefix) for prefix in prefixes)
+            if not by_key and task["CustomerCode"] not in values:
+                continue
+            row = {"Id": task["Id"]}
+            # SELECT に書いていない項目は返らない（書き忘れをテストで見つけるため）
+            for field, value in (
+                (TASK_KEY, task["Key"]),
+                (TASK_SUBJECT, task["Subject"]),
+                (TASK_CONTACT, task["Contact"]),
+                (TASK_CUSTOMER_CODE, task["CustomerCode"]),
+            ):
+                if field in select:
+                    row[field] = value
+            yield row
+
+    def insert_many(self, object_name: str, records: list[dict[str, Any]]) -> list[str]:
+        """本物と同じく、作れない行があっても残りを作り、最後に例外で知らせる。"""
+        # dry-run 中に呼ばれたら、作らずに確かめるという約束が破れている
+        assert not is_dry_run()
+        record_ids: list[str] = []
+        failures: list[tuple[int, str]] = []
+        for index, data in enumerate(records):
+            if data.get(TASK_CONTACT) in self.rejected_contacts:
+                record_ids.append("")
+                failures.append((index, "FIELD_INTEGRITY_EXCEPTION: 作れません"))
+                continue
+            self.inserted.append((object_name, data))
+            record_ids.append(f"NEW{len(self.inserted)}")
+        if failures:
+            raise SalesforceInsertError(object_name, record_ids, failures)
+        return record_ids
+
+
+def task(
+    task_id: str, key: str, customer: str, subject: str = SUBJECT, contact: str = "CON9"
+) -> dict[str, str]:
+    """偽の Salesforce に置くタスク。contact を空にすると、コンタクトが紐付いていないタスク。"""
+    return {
+        "Id": task_id,
+        "Subject": subject,
+        "Key": key,
+        "Contact": contact,
+        "CustomerCode": customer if contact else "",
+    }
+
+
+def _master(master: Master, pairs: dict[str, object]) -> Table:
+    return Table(
+        [master.key, master.value], [{master.key: k, master.value: v} for k, v in pairs.items()]
+    )
+
+
+class FakeAccess:
+    """``read_table`` で、名前ごとに決まった表を返す偽の AccessDatabase。
+
+    マスタは、どの受付でもタスクを作れる中身を最初から入れておく（テストで差し替える）。
+    """
+
+    tables: ClassVar[dict[str, Table]] = {}
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def __enter__(self) -> "FakeAccess":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+    def read_table(self, source: str) -> Table:
+        return self.tables[source]
+
+    @classmethod
+    def reset(cls, receipts: Table) -> None:
+        cls.tables = {
+            RECEIPT_QUERY: receipts,
+            LEAD_DAYS_MASTER.table: _master(LEAD_DAYS_MASTER, {"委託A": 15}),
+            WORK_COMPANY_MASTER.table: _master(WORK_COMPANY_MASTER, {"作業A": "WC1"}),
+            OWNER_MASTER.table: _master(OWNER_MASTER, {"班1": "USER1"}),
+            TEAM_MASTER.table: _master(TEAM_MASTER, {"局1": "班1"}),
+        }
+
+    @classmethod
+    def set_master(cls, master: Master, pairs: dict[str, object]) -> None:
+        cls.tables[master.table] = _master(master, pairs)

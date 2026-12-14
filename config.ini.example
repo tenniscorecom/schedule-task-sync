@@ -3,3 +3,5 @@
 [FILES]
 ; 受付を読む Access ファイル（Oracle へのパススルークエリが入っているもの）
 ACCESS_PATH = ./受付.accdb
+; タスクを作れなかった受付の CSV を書くフォルダ（無ければ作る）
+OUTPUT_FOLDER = ./output
