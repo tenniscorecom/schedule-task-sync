@@ -3,6 +3,8 @@
 import datetime as dt
 from typing import Any
 
+from comken.core.dates import today
+
 from src.access import Masters, Receipt
 from src.decide import SCHEDULE_SUBJECT
 from src.salesforce import (
@@ -22,24 +24,23 @@ class MissingMasterError(Exception):
 def build_task(receipt: Receipt, contact_id: str, masters: Masters) -> dict[str, Any]:
     """タスク2 に作るレコードを返す。マスタに無い値があれば ``MissingMasterError``。"""
     lead_days = _look_up(masters.lead_days, receipt.contractor, "工事委託会社")
-    if receipt.base_date is None:
-        raise MissingMasterError("基準日が空です")
     return {
         TASK_SUBJECT: SCHEDULE_SUBJECT,
         TASK_KEY: receipt.link_key,
         TASK_CONTACT: contact_id,
-        TASK_BODY: appointment_note(receipt.base_date, lead_days),
+        TASK_BODY: appointment_note(today(), lead_days),
         TASK_WORK_COMPANY: _look_up(masters.work_company_ids, receipt.work_company, "作業会社"),
         TASK_OWNER: _look_up(masters.owner_ids, receipt.team, "施工班"),
     }
 
 
-def appointment_note(base_date: dt.date, lead_days: int) -> str:
-    """本文。基準日から工事委託会社ごとの日数を空けた日以降にアポを取るよう書く。
+def appointment_note(run_date: dt.date, lead_days: int) -> str:
+    """本文。実行した日から、工事委託会社ごとの日数だけ後の日以降にアポを取るよう書く。
 
-    例: 基準日 1 月 1 日・日数 15 → 「1月16日以降にアポを取ってください。」
+    例: 1 月 1 日に実行・日数 15 → 「1月16日以降にアポを取ってください。」
+    TODO: 本文の文面は社内で決める。
     """
-    first_day = base_date + dt.timedelta(days=lead_days)
+    first_day = run_date + dt.timedelta(days=lead_days)
     return f"{first_day.month}月{first_day.day}日以降にアポを取ってください。"
 
 

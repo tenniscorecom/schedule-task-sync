@@ -22,7 +22,7 @@ from comken.toolbox.csv import CSV
 from comken.toolbox.salesforce.client import SalesforceBase
 from comken.toolbox.salesforce.sites import Solution
 
-from src.access import WORK_TYPES, Masters, Receipt, read_masters, read_receipts
+from src.access import RECEIPT_QUERY, WORK_TYPES, Masters, Receipt, read_masters, to_receipts
 from src.decide import DONE_STATUSES, WORK_STATUSES, Status, decide
 from src.new_task import MissingMasterError, build_task
 from src.salesforce import TASK_OBJECT, Task, find_contacts, find_tasks
@@ -52,8 +52,8 @@ def run() -> list[Judgement]:
     """受付とタスクを突き合わせ、足りないタスクを作り、受付ごとの判定を返す。"""
     with AccessDatabase(config.FILES.ACCESS_PATH) as access:
         masters = read_masters(access)
-        receipts = read_receipts(access, masters)
-    logger.info("受付を読みました: %d 件", len(receipts))
+        # ODBC で Oracle から直接読むようにするときは、ここで受付の表を取る
+        receipts = to_receipts(access.read_table(RECEIPT_QUERY), masters)
 
     result: list[Judgement] = []
     with SALESFORCE_SITE(sandbox=SALESFORCE_SANDBOX) as salesforce:

@@ -12,8 +12,9 @@ from comken import Config, dry_run
 from comken.core.table import Table
 from comken.toolbox.csv import CSV
 
+import src.new_task as new_task_module
 import src.run as run_module
-from src.access import COL_BASE_DATE, COL_WORK_TYPE, LEAD_DAYS_MASTER, OWNER_MASTER, RECEIPT_QUERY
+from src.access import COL_WORK_TYPE, LEAD_DAYS_MASTER, OWNER_MASTER, RECEIPT_QUERY
 from src.decide import Status
 from src.run import Judgement, run
 from src.salesforce import (
@@ -41,7 +42,6 @@ def receipt(
         "作業会社": "作業A",
         "施工班": team,
         "ルート局": route,
-        COL_BASE_DATE: dt.datetime(2027, 1, 1),  # noqa: DTZ001
         COL_WORK_TYPE: "1",  # 回線工事
     } | columns
 
@@ -56,6 +56,7 @@ def setup(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(run_module, "config", Config(config_path))
     monkeypatch.setattr(run_module, "AccessDatabase", FakeAccess)
+    monkeypatch.setattr(new_task_module, "today", lambda: dt.date(2027, 1, 1))
     FakeAccess.reset(Table([], []))
 
     def _run(rows: list[dict[str, object]], salesforce: FakeSalesforce) -> list[Judgement]:

@@ -1,6 +1,5 @@
 """受付とマスタの読み込み。"""
 
-import datetime as dt
 from pathlib import Path
 from typing import cast
 
@@ -9,7 +8,8 @@ from comken.core.table import Table
 from comken.exceptions import TableColumnNotFoundError, TableDuplicateKeyError
 from comken.toolbox.access import AccessDatabase
 
-from src.access import TEAM_MASTER, Receipt, read_masters, read_receipts
+import src.access as access_module
+from src.access import TEAM_MASTER, Receipt, read_masters, to_receipts
 from tests.fakes import FakeAccess
 
 
@@ -18,8 +18,8 @@ def _access() -> AccessDatabase:
 
 
 def _receipts(rows: list[dict[str, object]]) -> list[Receipt]:
-    FakeAccess.reset(Table(list(rows[0]) if rows else [], rows))
-    return read_receipts(_access(), read_masters(_access()))
+    FakeAccess.reset(Table([], []))
+    return to_receipts(Table(list(rows[0]) if rows else [], rows), read_masters(_access()))
 
 
 def _row(**columns: object) -> dict[str, object]:
@@ -30,7 +30,6 @@ def _row(**columns: object) -> dict[str, object]:
         "作業会社": "作業A",
         "施工班": "",
         "ルート局": "",
-        "基準日": "",
         "工事区分": "1",
     } | columns
 
@@ -48,10 +47,9 @@ def test_blank_team_is_filled_from_route_and_unknown_route_stays_blank() -> None
 
 
 def test_numbers_from_access_are_normalized() -> None:
-    (receipt,) = _receipts([_row(受付番号=123456789, お客様ID=1001, 基準日="2027/01/05")])
+    (receipt,) = _receipts([_row(受付番号=123456789, お客様ID=1001)])
 
     assert (receipt.receipt_no, receipt.customer_id) == ("123456789", "1001")
-    assert receipt.base_date == dt.date(2027, 1, 5)
 
 
 def test_missing_column_stops() -> None:
@@ -70,3 +68,11 @@ def test_duplicate_key_in_master_stops() -> None:
 
     with pytest.raises(TableDuplicateKeyError):
         read_masters(_access())
+
+
+def test_receipts_not_target_are_dropped(monkeypatch) -> None:
+    monkeypatch.setattr(access_module, "is_target", lambda receipt: receipt.customer_id != "C2")
+
+    receipts = _receipts([_row(), _row(受付番号="0123456780", お客様ID="C2")])
+
+    assert [receipt.customer_id for receipt in receipts] == ["C1"]

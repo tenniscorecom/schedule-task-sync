@@ -2,14 +2,16 @@
 
 受付は Oracle へのパススルークエリ（Python から Oracle へ直接つなげないため、Access を経由する）。
 マスタは Access の中のテーブル。どちらも名前は仮なので、社内で直す。
+
+受付の行を ``Receipt`` に整えるのは ``to_receipts``（読み先を知らない）。いずれ ODBC（pyodbc）で
+Oracle から直接読むようにしても、``run.py`` で表を取る 1 行を変えるだけで済む。
 """
 
-import datetime as dt
 import logging
 from dataclasses import dataclass
 from typing import NamedTuple
 
-from comken.core.dates import parse_cell_date
+from comken.core.table import Table
 from comken.core.text import normalize
 from comken.toolbox.access import AccessDatabase
 
@@ -23,7 +25,6 @@ COL_CONTRACTOR = "工事委託会社"
 COL_WORK_COMPANY = "作業会社"
 COL_TEAM = "施工班"
 COL_ROUTE = "ルート局"
-COL_BASE_DATE = "基準日"  # アポを取れる日を数え始める日
 COL_WORK_TYPE = "工事区分"
 
 # 工事区分 → 名前。連携キーの 12 桁目になる。STB（3）は対象外なので読まない
@@ -68,7 +69,6 @@ class Receipt:
     contractor: str  # 工事委託会社
     work_company: str  # 作業会社
     team: str  # 施工班。受付で空ならルート局から補った値
-    base_date: dt.date | None  # アポを取れる日を数え始める日
 
     @property
     def link_key(self) -> str:
@@ -95,12 +95,20 @@ def read_masters(access: AccessDatabase) -> Masters:
     )
 
 
-def read_receipts(access: AccessDatabase, masters: Masters) -> list[Receipt]:
-    """パススルークエリから受付を読む。
+def is_target(receipt: Receipt) -> bool:
+    """Python 側で絞り込む条件（パススルークエリで絞りきれないもの）。
 
-    対象外の工事区分（STB など）は読まない。同じ受付番号・工事区分は 1 件にまとめる。
+    TODO: 条件があれば社内で書く。今は全部を対象にする。
     """
-    table = access.read_table(RECEIPT_QUERY)
+    return True
+
+
+def to_receipts(table: Table, masters: Masters) -> list[Receipt]:
+    """パススルークエリの表を受付にする。
+
+    対象外の工事区分（STB など）と ``is_target`` に当たらない受付は除く。
+    同じ受付番号・工事区分は 1 件にまとめる。
+    """
     if len(table) == 0:
         # 0 件のときは Access から列名が取れないので、列の確認はしない
         return []
@@ -112,17 +120,16 @@ def read_receipts(access: AccessDatabase, masters: Masters) -> list[Receipt]:
         COL_WORK_COMPANY,
         COL_TEAM,
         COL_ROUTE,
-        COL_BASE_DATE,
         COL_WORK_TYPE,
     )
 
     receipts: dict[tuple[str, str], Receipt] = {}
-    skipped = 0
+    other_work_types = 0
     for row in table:
         receipt_no = normalize(row[COL_RECEIPT_NO])
         work_type = normalize(row[COL_WORK_TYPE])
         if work_type not in WORK_TYPES:
-            skipped += 1
+            other_work_types += 1
             continue
         if (receipt_no, work_type) in receipts:
             continue  # パススルーの結合で同じ受付が何行も出ることがある
@@ -134,8 +141,12 @@ def read_receipts(access: AccessDatabase, masters: Masters) -> list[Receipt]:
             contractor=normalize(row[COL_CONTRACTOR]),
             work_company=normalize(row[COL_WORK_COMPANY]),
             team=team,
-            base_date=parse_cell_date(row[COL_BASE_DATE]),
         )
-    if skipped:
-        logger.info("対象外の工事区分（STB など）の行を読み飛ばしました: %d 行", skipped)
-    return list(receipts.values())
+    targets = [receipt for receipt in receipts.values() if is_target(receipt)]
+    logger.info(
+        "受付を読みました: %d 件（対象外の工事区分 %d 行、絞り込みで除いた %d 件）",
+        len(targets),
+        other_work_types,
+        len(receipts) - len(targets),
+    )
+    return targets
