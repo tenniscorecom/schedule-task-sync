@@ -1,11 +1,11 @@
-"""作るタスクの中身（本文・作業会社・所有者）を、受付とマスタから組み立てる。"""
+"""作るタスクの中身（本文・作業会社・所有者）を、案件とマスタから組み立てる。"""
 
 import datetime as dt
 from typing import Any
 
 from comken.core.dates import today
 
-from src.access import Masters, Receipt
+from src.access import Job, Masters
 from src.decide import SCHEDULE_SUBJECT
 from src.salesforce import (
     TASK_BODY,
@@ -21,16 +21,16 @@ class MissingMasterError(Exception):
     """マスタに無い値があって、タスクの中身を作れない。"""
 
 
-def build_task(receipt: Receipt, contact_id: str, masters: Masters) -> dict[str, Any]:
+def build_task(job: Job, contact_id: str, masters: Masters) -> dict[str, Any]:
     """タスク2 に作るレコードを返す。マスタに無い値があれば ``MissingMasterError``。"""
-    lead_days = _look_up(masters.lead_days, receipt.contractor, "工事委託会社")
+    lead_days = _look_up(masters.lead_days, job.contractor, "工事委託会社")
     return {
         TASK_SUBJECT: SCHEDULE_SUBJECT,
-        TASK_KEY: receipt.link_key,
+        TASK_KEY: job.link_key,
         TASK_CONTACT: contact_id,
         TASK_BODY: appointment_note(today(), lead_days),
-        TASK_WORK_COMPANY: _look_up(masters.work_company_ids, receipt.work_company, "作業会社"),
-        TASK_OWNER: _look_up(masters.owner_ids, receipt.team, "施工班"),
+        TASK_WORK_COMPANY: _look_up(masters.work_company_ids, job.work_company, "作業会社"),
+        TASK_OWNER: _look_up(masters.owner_ids, job.team, "施工班"),
     }
 
 

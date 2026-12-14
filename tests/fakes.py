@@ -126,7 +126,7 @@ def _master(master: Master, pairs: dict[str, object]) -> Table:
 class FakeAccess:
     """``read_table`` で、名前ごとに決まった表を返す偽の AccessDatabase。
 
-    マスタは、どの受付でもタスクを作れる中身を最初から入れておく（テストで差し替える）。
+    マスタは、どの案件でもタスクを作れる中身を最初から入れておく（テストで差し替える）。
     """
 
     tables: ClassVar[dict[str, Table]] = {}
@@ -144,9 +144,9 @@ class FakeAccess:
         return self.tables[source]
 
     @classmethod
-    def reset(cls, receipts: Table) -> None:
+    def reset(cls, jobs: Table) -> None:
         cls.tables = {
-            RECEIPT_QUERY: receipts,
+            RECEIPT_QUERY: jobs,
             LEAD_DAYS_MASTER.table: _master(LEAD_DAYS_MASTER, {"委託A": 15}),
             WORK_COMPANY_MASTER.table: _master(WORK_COMPANY_MASTER, {"作業A": "WC1"}),
             OWNER_MASTER.table: _master(OWNER_MASTER, {"班1": "USER1"}),

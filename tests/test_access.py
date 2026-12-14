@@ -1,4 +1,4 @@
-"""受付とマスタの読み込み。"""
+"""案件とマスタの読み込み。"""
 
 from pathlib import Path
 from typing import cast
@@ -9,7 +9,7 @@ from comken.exceptions import TableColumnNotFoundError, TableDuplicateKeyError
 from comken.toolbox.access import AccessDatabase
 
 import src.access as access_module
-from src.access import TEAM_MASTER, Receipt, read_masters, to_receipts
+from src.access import TEAM_MASTER, Job, read_masters, to_jobs
 from tests.fakes import FakeAccess
 
 
@@ -17,9 +17,9 @@ def _access() -> AccessDatabase:
     return cast(AccessDatabase, FakeAccess(Path("a.accdb")))
 
 
-def _receipts(rows: list[dict[str, object]]) -> list[Receipt]:
+def _jobs(rows: list[dict[str, object]]) -> list[Job]:
     FakeAccess.reset(Table([], []))
-    return to_receipts(Table(list(rows[0]) if rows else [], rows), read_masters(_access()))
+    return to_jobs(Table(list(rows[0]) if rows else [], rows), read_masters(_access()))
 
 
 def _row(**columns: object) -> dict[str, object]:
@@ -34,32 +34,32 @@ def _row(**columns: object) -> dict[str, object]:
     } | columns
 
 
-def test_team_in_receipt_wins_over_route() -> None:
-    (receipt,) = _receipts([_row(施工班="班9", ルート局="局1")])
+def test_team_in_job_wins_over_route() -> None:
+    (job,) = _jobs([_row(施工班="班9", ルート局="局1")])
 
-    assert receipt.team == "班9"
+    assert job.team == "班9"
 
 
 def test_blank_team_is_filled_from_route_and_unknown_route_stays_blank() -> None:
-    first, second = _receipts([_row(ルート局="局1"), _row(受付番号="0123456780", ルート局="局X")])
+    first, second = _jobs([_row(ルート局="局1"), _row(受付番号="0123456780", ルート局="局X")])
 
     assert (first.team, second.team) == ("班1", "")
 
 
 def test_numbers_from_access_are_normalized() -> None:
-    (receipt,) = _receipts([_row(受付番号=123456789, お客様ID=1001)])
+    (job,) = _jobs([_row(受付番号=123456789, お客様ID=1001)])
 
-    assert (receipt.receipt_no, receipt.customer_id) == ("123456789", "1001")
+    assert (job.receipt_no, job.customer_id) == ("123456789", "1001")
 
 
 def test_missing_column_stops() -> None:
     with pytest.raises(TableColumnNotFoundError, match="お客様ID"):
-        _receipts([{"受付番号": "0123456789"}])
+        _jobs([{"受付番号": "0123456789"}])
 
 
-def test_empty_query_has_no_receipts() -> None:
+def test_empty_query_has_no_jobs() -> None:
     """0 件のときは Access から列名が取れないので、列が無いエラーにしない。"""
-    assert _receipts([]) == []
+    assert _jobs([]) == []
 
 
 def test_duplicate_key_in_master_stops() -> None:
@@ -70,9 +70,9 @@ def test_duplicate_key_in_master_stops() -> None:
         read_masters(_access())
 
 
-def test_receipts_not_target_are_dropped(monkeypatch) -> None:
-    monkeypatch.setattr(access_module, "is_target", lambda receipt: receipt.customer_id != "C2")
+def test_jobs_not_target_are_dropped(monkeypatch) -> None:
+    monkeypatch.setattr(access_module, "is_target", lambda job: job.customer_id != "C2")
 
-    receipts = _receipts([_row(), _row(受付番号="0123456780", お客様ID="C2")])
+    jobs = _jobs([_row(), _row(受付番号="0123456780", お客様ID="C2")])
 
-    assert [receipt.customer_id for receipt in receipts] == ["C1"]
+    assert [job.customer_id for job in jobs] == ["C1"]
