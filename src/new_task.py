@@ -5,7 +5,14 @@ from typing import Any
 
 from src.access import Masters, Receipt
 from src.decide import SCHEDULE_SUBJECT
-from src.salesforce import TASK_BODY, TASK_CONTACT, TASK_OWNER, TASK_SUBJECT, TASK_WORK_COMPANY
+from src.salesforce import (
+    TASK_BODY,
+    TASK_CONTACT,
+    TASK_KEY,
+    TASK_OWNER,
+    TASK_SUBJECT,
+    TASK_WORK_COMPANY,
+)
 
 
 class MissingMasterError(Exception):
@@ -19,6 +26,7 @@ def build_task(receipt: Receipt, contact_id: str, masters: Masters) -> dict[str,
         raise MissingMasterError("基準日が空です")
     return {
         TASK_SUBJECT: SCHEDULE_SUBJECT,
+        TASK_KEY: receipt.link_key,
         TASK_CONTACT: contact_id,
         TASK_BODY: appointment_note(receipt.base_date, lead_days),
         TASK_WORK_COMPANY: _look_up(masters.work_company_ids, receipt.work_company, "作業会社"),

@@ -31,6 +31,7 @@ def _row(**columns: object) -> dict[str, object]:
         "施工班": "",
         "ルート局": "",
         "基準日": "",
+        "工事区分": "1",
     } | columns
 
 

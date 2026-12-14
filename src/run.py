@@ -22,7 +22,7 @@ from comken.toolbox.csv import CSV
 from comken.toolbox.salesforce.client import SalesforceBase
 from comken.toolbox.salesforce.sites import Solution
 
-from src.access import Masters, Receipt, read_masters, read_receipts
+from src.access import WORK_TYPES, Masters, Receipt, read_masters, read_receipts
 from src.decide import DONE_STATUSES, WORK_STATUSES, Status, decide
 from src.new_task import MissingMasterError, build_task
 from src.salesforce import TASK_OBJECT, Task, find_contacts, find_tasks
@@ -88,7 +88,8 @@ def create_tasks(salesforce: SalesforceBase, result: list[Judgement]) -> None:
     """「作成対象」のタスクをまとめて作り、判定と作ったタスクの Id を書き込む。
 
     一部が断られても残りは作られるので、断られた受付だけ判定と理由を書く。
-    作り終えたタスクは次の実行で「作成済み（お客様ID）」になるので、そのままやり直せる。
+    作るタスクには連携キーを入れるので、作り終えたタスクは次の実行で「作成済み（連携キー）」になり、
+    そのままやり直せる。
     """
     if is_dry_run():
         return  # 作らない。判定は「作成対象」のままログに出る
@@ -124,7 +125,7 @@ def log_result(result: list[Judgement]) -> None:
             level,
             "%s: 受付番号 %s / お客様ID %s %s",
             row.status,
-            row.receipt.receipt_no,
+            row.receipt.label,
             row.receipt.customer_id,
             row.task_id or row.reason,
         )
@@ -137,6 +138,7 @@ def write_failures(result: list[Judgement], folder: Path) -> None:
     rows: list[Row] = [
         {
             "受付番号": row.receipt.receipt_no,
+            "工事区分": WORK_TYPES[row.receipt.work_type],
             "お客様ID": row.receipt.customer_id,
             "判定": row.status,
             "理由": row.reason,

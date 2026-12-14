@@ -13,12 +13,13 @@ from comken.core.table import Table
 from comken.toolbox.csv import CSV
 
 import src.run as run_module
-from src.access import COL_BASE_DATE, LEAD_DAYS_MASTER, OWNER_MASTER, RECEIPT_QUERY
+from src.access import COL_BASE_DATE, COL_WORK_TYPE, LEAD_DAYS_MASTER, OWNER_MASTER, RECEIPT_QUERY
 from src.decide import Status
 from src.run import Judgement, run
 from src.salesforce import (
     TASK_BODY,
     TASK_CONTACT,
+    TASK_KEY,
     TASK_OBJECT,
     TASK_OWNER,
     TASK_SUBJECT,
@@ -41,6 +42,7 @@ def receipt(
         "施工班": team,
         "ルート局": route,
         COL_BASE_DATE: dt.datetime(2027, 1, 1),  # noqa: DTZ001
+        COL_WORK_TYPE: "1",  # 回線工事
     } | columns
 
 
@@ -73,7 +75,7 @@ def _status(result: list[Judgement], receipt_no: str) -> str:
 
 
 class TestMatchByLinkKey:
-    def test_first_10_digits_of_link_key_match_receipt(self, setup) -> None:
+    def test_same_link_key_is_matched(self, setup) -> None:
         salesforce = FakeSalesforce(tasks=[task("T1", "012345678901", "C9")], contacts=[])
         result = setup([receipt("0123456789", "C1")], salesforce)
 
@@ -104,7 +106,7 @@ class TestMatchByLinkKey:
         salesforce = FakeSalesforce(
             tasks=[
                 task("T1", "012345678901", "C1"),
-                task("T2", "012345678902", "C1", contact=""),
+                task("T2", "012345678901", "C1", contact=""),
             ],
             contacts=[],
         )
@@ -117,6 +119,44 @@ class TestMatchByLinkKey:
         result = setup([receipt("0012345678", "C1")], salesforce)
 
         assert _status(result, "0012345678") == Status.MATCHED_BY_KEY
+
+
+class TestWorkType:
+    """連携キーの 12 桁目は工事区分（1: 回線工事、2: 光テレビ）。区分ごとにタスクを作る。"""
+
+    def test_other_work_type_of_same_receipt_is_created(self, setup) -> None:
+        salesforce = FakeSalesforce(tasks=[task("T1", "012345678901", "C1")], contacts=[CON1])
+        result = setup(
+            [receipt("0123456789", "C1"), receipt("0123456789", "C1", 工事区分="2")], salesforce
+        )
+
+        assert [row.status for row in result] == [Status.MATCHED_BY_KEY, Status.CREATED]
+        assert [record[TASK_KEY] for _, record in salesforce.inserted] == ["012345678902"]
+
+    def test_stb_is_not_read(self, setup) -> None:
+        salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
+        result = setup([receipt("0123456789", "C1", 工事区分="3")], salesforce)
+
+        assert result == []
+        assert salesforce.inserted == []
+
+    def test_created_task_is_found_by_link_key_next_time(self, setup) -> None:
+        """作るタスクに連携キーを入れるので、やり直すと「作成済み（連携キー）」になる。"""
+        salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
+        setup([receipt("0123456789", "C1", 工事区分="2")], salesforce)
+        (_, record) = salesforce.inserted[0]
+        salesforce.tasks = [task("T1", record[TASK_KEY], "C1")]
+
+        result = setup([receipt("0123456789", "C1", 工事区分="2")], salesforce)
+
+        assert result[0].status == Status.MATCHED_BY_KEY
+
+    def test_failures_csv_has_work_type(self, setup, tmp_path) -> None:
+        setup([receipt("0123456789", "C1", 工事区分="2")], FakeSalesforce(tasks=[], contacts=[]))
+
+        (path,) = (tmp_path / "out").glob("*.csv")
+        with CSV(path) as csv_file:
+            assert csv_file.read().to_rows()[0]["工事区分"] == "光テレビ"
 
 
 class TestMatchByCustomerID:
@@ -145,6 +185,7 @@ class TestCreateTask:
                 TASK_OBJECT,
                 {
                     TASK_SUBJECT: SUBJECT,
+                    TASK_KEY: "012345678901",
                     TASK_CONTACT: "CON1",
                     TASK_BODY: "1月16日以降にアポを取ってください。",
                     TASK_WORK_COMPANY: "WC1",

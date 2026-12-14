@@ -5,12 +5,15 @@
 """
 
 import datetime as dt
+import logging
 from dataclasses import dataclass
 from typing import NamedTuple
 
 from comken.core.dates import parse_cell_date
 from comken.core.text import normalize
 from comken.toolbox.access import AccessDatabase
+
+logger = logging.getLogger(__name__)
 
 # ── 受付（パススルークエリ）── TODO: 実際のクエリ名・列名に直す
 RECEIPT_QUERY = "Q_受付"
@@ -21,6 +24,13 @@ COL_WORK_COMPANY = "作業会社"
 COL_TEAM = "施工班"
 COL_ROUTE = "ルート局"
 COL_BASE_DATE = "基準日"  # アポを取れる日を数え始める日
+COL_WORK_TYPE = "工事区分"
+
+# 工事区分 → 名前。連携キーの 12 桁目になる。STB（3）は対象外なので読まない
+WORK_TYPES = {"1": "回線工事", "2": "光テレビ"}
+# 連携キーの 11 桁目（受付区分: 回線の新規申し込みかどうか）。
+# パススルークエリで 0 の受付だけを取るので、いつも 0
+RECEIPT_KIND = "0"
 
 
 class Master(NamedTuple):
@@ -50,14 +60,25 @@ class Masters:
 
 @dataclass(frozen=True)
 class Receipt:
-    """受付 1 件。"""
+    """受付 1 件（工事区分ごと。同じ受付番号でも回線工事と光テレビは別の受付として扱う）。"""
 
     receipt_no: str
+    work_type: str  # 工事区分（WORK_TYPES のキー）
     customer_id: str
     contractor: str  # 工事委託会社
     work_company: str  # 作業会社
     team: str  # 施工班。受付で空ならルート局から補った値
     base_date: dt.date | None  # アポを取れる日を数え始める日
+
+    @property
+    def link_key(self) -> str:
+        """Salesforce の連携キー（受付番号 10 桁 + 受付区分 + 工事区分）。"""
+        return f"{self.receipt_no}{RECEIPT_KIND}{self.work_type}"
+
+    @property
+    def label(self) -> str:
+        """ログと CSV に出す名前（例: 0123456789（回線工事））。"""
+        return f"{self.receipt_no}（{WORK_TYPES[self.work_type]}）"
 
 
 def read_masters(access: AccessDatabase) -> Masters:
@@ -75,7 +96,10 @@ def read_masters(access: AccessDatabase) -> Masters:
 
 
 def read_receipts(access: AccessDatabase, masters: Masters) -> list[Receipt]:
-    """パススルークエリから受付を読む。同じ受付番号は 1 件にまとめる。"""
+    """パススルークエリから受付を読む。
+
+    対象外の工事区分（STB など）は読まない。同じ受付番号・工事区分は 1 件にまとめる。
+    """
     table = access.read_table(RECEIPT_QUERY)
     if len(table) == 0:
         # 0 件のときは Access から列名が取れないので、列の確認はしない
@@ -89,20 +113,29 @@ def read_receipts(access: AccessDatabase, masters: Masters) -> list[Receipt]:
         COL_TEAM,
         COL_ROUTE,
         COL_BASE_DATE,
+        COL_WORK_TYPE,
     )
 
-    receipts: dict[str, Receipt] = {}
+    receipts: dict[tuple[str, str], Receipt] = {}
+    skipped = 0
     for row in table:
         receipt_no = normalize(row[COL_RECEIPT_NO])
-        if receipt_no in receipts:
+        work_type = normalize(row[COL_WORK_TYPE])
+        if work_type not in WORK_TYPES:
+            skipped += 1
+            continue
+        if (receipt_no, work_type) in receipts:
             continue  # パススルーの結合で同じ受付が何行も出ることがある
         team = normalize(row[COL_TEAM]) or masters.team_by_route.get(normalize(row[COL_ROUTE]), "")
-        receipts[receipt_no] = Receipt(
+        receipts[receipt_no, work_type] = Receipt(
             receipt_no=receipt_no,
+            work_type=work_type,
             customer_id=normalize(row[COL_CUSTOMER_ID]),
             contractor=normalize(row[COL_CONTRACTOR]),
             work_company=normalize(row[COL_WORK_COMPANY]),
             team=team,
             base_date=parse_cell_date(row[COL_BASE_DATE]),
         )
+    if skipped:
+        logger.info("対象外の工事区分（STB など）の行を読み飛ばしました: %d 行", skipped)
     return list(receipts.values())

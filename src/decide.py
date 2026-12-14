@@ -33,8 +33,9 @@ def decide(receipt: Receipt, tasks: list[Task], contacts: dict[str, list[str]]) 
     """判定と、タスクを作るときに紐付けるコンタクトの Id を返す。"""
     schedule_tasks = [task for task in tasks if SCHEDULE_SUBJECT in task.subject]
 
-    # 1. 連携キー（受付番号 + 2 桁）の先頭が受付番号のタスクがある
-    same_receipt = [task for task in schedule_tasks if task.key[:10] == receipt.receipt_no]
+    # 1. 連携キー（受付番号 + 受付区分 + 工事区分）が同じタスクがある
+    #    （受付番号が同じでも工事区分が違えば、別のタスク）
+    same_receipt = [task for task in schedule_tasks if task.key == receipt.link_key]
     if same_receipt:
         if any(task.has_contact for task in same_receipt):
             return Status.MATCHED_BY_KEY, ""
