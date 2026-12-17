@@ -21,7 +21,6 @@ from src.access import (
     COL_RECEIPT_KIND,
     COL_TV_NEED,
     LEAD_DAYS_MASTER,
-    LINE_WORK,
     OWNER_MASTER,
     RECEIPT_QUERY,
 )
@@ -37,7 +36,7 @@ from src.salesforce import (
     TASK_SUBJECT,
     TASK_WORK_COMPANY,
 )
-from tests.fakes import SUBJECT, FakeAccess, FakeSalesforce, contractor_master, task
+from tests.fakes import FakeAccess, FakeSalesforce, contractor_master, task
 
 CON1 = {"Id": "CON1", "CustomerCode": "C1"}
 
@@ -81,17 +80,14 @@ def setup(tmp_path, monkeypatch):
 
 
 def _row(result: list[Judgement], receipt_no: str) -> Judgement:
-    """受付番号の、回線工事の判定（1 行から回線工事・光テレビの順に 2 件できる）。"""
     return next(row for row in result if row.job.receipt_no == receipt_no)
 
 
 def _read_list(folder: Path) -> list[dict[str, object]]:
-    """結果のリストから、光テレビが不要だった案件を除いて読む。"""
     (path,) = folder.glob("タスク作成結果_*.xlsx")
     with Excel(path, read_only=True) as book:
         assert book.list_sheets() == ["PY_タスク作成結果"]  # 空のシートが残らない
-        rows = book.read("PY_タスク作成結果").to_rows()
-    return [row for row in rows if row["判定"] != Status.TV_NOT_NEEDED]
+        return book.read("PY_タスク作成結果").to_rows()
 
 
 def _status(result: list[Judgement], receipt_no: str) -> str:
@@ -161,14 +157,21 @@ class TestLineAndTv:
 
         assert [row.status for row in result] == [Status.MATCHED_BY_KEY, Status.CREATED]
 
-    @pytest.mark.parametrize(("value", "shown"), [("否", "否"), (None, "空欄")])
-    def test_tv_not_needed_is_listed_with_reason(self, setup, value, shown) -> None:
-        # お客様ID で見つかるタスクがあっても、光テレビは「作成済み」ではなく「不要」
-        salesforce = FakeSalesforce(tasks=[task("T1", "", "C1")], contacts=[CON1])
-        result = setup([job("0123456789", "C1", 光テレビ要否=value)], salesforce)
+    @pytest.mark.parametrize(
+        ("subject", "line", "tv"),
+        [
+            ("日程調整依頼（〇〇／回線）", Status.MATCHED_BY_CUSTOMER, Status.CREATED),
+            ("日程調整依頼（〇〇／光テレビ）", Status.CREATED, Status.MATCHED_BY_CUSTOMER),
+            ("日程調整依頼(〇〇/光ﾃﾚﾋﾞ)", Status.CREATED, Status.MATCHED_BY_CUSTOMER),
+            # 見分けられない件名は、二重に作らないよう両方に数える
+            ("日程調整依頼", Status.MATCHED_BY_CUSTOMER, Status.MATCHED_BY_CUSTOMER),
+        ],
+    )
+    def test_task_without_link_key_is_told_apart_by_subject(self, setup, subject, line, tv) -> None:
+        salesforce = FakeSalesforce(tasks=[task("T1", "", "C1", subject=subject)], contacts=[CON1])
+        result = setup([job("0123456789", "C1", 光テレビ要否="要")], salesforce)
 
-        assert [row.status for row in result] == [Status.MATCHED_BY_CUSTOMER, Status.TV_NOT_NEEDED]
-        assert shown in result[1].reason
+        assert [row.status for row in result] == [line, tv]
 
     def test_unknown_receipt_kind_is_not_created(self, setup) -> None:
         """11 桁目が決められないまま作ると、違う連携キーのタスクになる。"""
@@ -219,7 +222,7 @@ class TestCreateTask:
             (
                 TASK_OBJECT,
                 {
-                    TASK_SUBJECT: SUBJECT,
+                    TASK_SUBJECT: "日程調整依頼（回線）",
                     TASK_KEY: "012345678901",
                     TASK_CONTACT: "CON1",
                     TASK_BODY: "1月16日以降にアポを取ってください。",
@@ -286,7 +289,7 @@ class TestCreateTask:
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
         result = setup([job("0123456789", "C1"), job("0123456789", "C1")], salesforce)
 
-        assert len(result) == 2  # 回線工事と光テレビ
+        assert len(result) == 1
         assert len(salesforce.inserted) == 1
 
 
@@ -323,8 +326,7 @@ class TestNotCreatedByRule:
             [job("0123456789", "C1"), job("0123456789", "C1", 新旧区分コード="2")], salesforce
         )
 
-        line = [row.status for row in result if row.job.work_type == LINE_WORK]
-        assert line == [Status.CREATED, Status.SAME_KEY]
+        assert [row.status for row in result] == [Status.CREATED, Status.SAME_KEY]
         assert len(salesforce.inserted) == 1
 
 
@@ -395,7 +397,7 @@ class TestResultList:
 
 class TestQueries:
     def test_queries_are_split_into_chunks(self, setup, monkeypatch) -> None:
-        monkeypatch.setattr(run_module, "CHUNK_SIZE", 4)  # 回線工事と光テレビで 2 行分
+        monkeypatch.setattr(run_module, "CHUNK_SIZE", 2)
         salesforce = FakeSalesforce(tasks=[], contacts=[])
         setup([job(f"000000000{index}", f"C{index}") for index in range(5)], salesforce)
 

@@ -2,10 +2,12 @@
 
 from typing import NamedTuple
 
-from src.access import Job, Masters
+from src.access import LINE_WORK, TV_WORK, Job, Masters
 from src.salesforce import Task
 
 SCHEDULE_SUBJECT = "日程調整依頼"
+# 件名で「日程調整依頼」の後ろに書いてある、どちらの工事かの言葉
+SUBJECT_WORDS = {LINE_WORK: "回線", TV_WORK: "光テレビ"}
 
 # 連携が正しくできていないタスクに入っている連携キー。これらはお客様ID で突き合わせる
 INVALID_KEYS = frozenset({"", "9" * 12, "9" * 10, "01"})
@@ -23,7 +25,6 @@ class Outcome:
 class Status:
     """案件ごとの判定。"""
 
-    TV_NOT_NEEDED = "光テレビは不要"
     UNKNOWN_RECEIPT_KIND = "受付区分の番号が分からない"
     MATCHED_BY_KEY = "作成済み（連携キー）"
     KEY_WITHOUT_CONTACT = "要確認（連携キーのタスクにコンタクトが無い）"
@@ -41,7 +42,6 @@ class Status:
 
 
 OUTCOMES = {
-    Status.TV_NOT_NEEDED: Outcome.NOT_NEEDED,
     Status.UNKNOWN_RECEIPT_KIND: Outcome.FAILED,
     Status.MATCHED_BY_KEY: Outcome.NOT_NEEDED,
     Status.KEY_WITHOUT_CONTACT: Outcome.FAILED,
@@ -84,8 +84,6 @@ def decide(
     タスクがもうあるかを、有効・無効などの条件より先に調べる。逆にすると「もうあるから
     作らなかった」と「条件で外したから作らなかった」を見分けられない。
     """
-    if not job.is_needed:
-        return Decision(Status.TV_NOT_NEEDED, f"光テレビ要否が「{job.tv_need or '空欄'}」")
     if not job.link_key:
         return Decision(Status.UNKNOWN_RECEIPT_KIND, f"受付区分が「{job.receipt_kind or '空欄'}」")
 
@@ -125,6 +123,20 @@ def _find_existing(job: Job, tasks: list[Task]) -> Decision | None:
     # 2. 連携キーが使えないタスクが、同じお客様のコンタクトに紐付いている
     #    （連携キーが正しく入ったタスクは別の案件のものなので数えない）
     for task in schedule_tasks:
-        if job.customer_id and task.key in INVALID_KEYS and task.customer_id == job.customer_id:
+        if (
+            job.customer_id
+            and task.key in INVALID_KEYS
+            and task.customer_id == job.customer_id
+            and _is_same_work(job, task)
+        ):
             return Decision(Status.MATCHED_BY_CUSTOMER, task_id=task.task_id)
     return None
+
+
+def _is_same_work(job: Job, task: Task) -> bool:
+    """回線工事か光テレビかを、件名の言葉で見分ける。
+
+    どちらの言葉も無い件名は見分けられないので、二重に作らないよう両方の工事のタスクとみなす。
+    """
+    words = [word for word in SUBJECT_WORDS.values() if word in task.subject]
+    return not words or SUBJECT_WORDS[job.work_type] in words

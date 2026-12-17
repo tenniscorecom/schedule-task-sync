@@ -37,7 +37,7 @@ RECEIPT_KIND_DIGITS = {"回線新規契約": "0"}
 LINE_WORK = "1"
 TV_WORK = "2"
 WORK_TYPE_NAMES = {LINE_WORK: "回線工事", TV_WORK: "光テレビ"}
-# 光テレビ要否がこの値のときだけ、回線工事に加えて光テレビのタスクも作る（「否」と空欄は作らない）
+# 回線工事は必ず要る。光テレビ要否がこの値のときだけ、光テレビも要る（ふつうは「否」か空欄）
 TV_NEEDED = "要"
 
 
@@ -72,12 +72,11 @@ class Masters:
 
 @dataclass(frozen=True)
 class Job:
-    """案件 1 件（クエリの 1 行から、回線工事と光テレビの 2 件を作る）。"""
+    """案件 1 件（回線工事か光テレビの 1 つ分）。"""
 
     receipt_no: str
     receipt_kind: str  # 受付区分の文言
     work_type: str  # LINE_WORK か TV_WORK
-    tv_need: str  # 光テレビ要否。回線工事の案件では使わないので空
     old_new: str  # 新旧区分コード
     customer_id: str
     contractor: str  # 工事委託会社
@@ -99,11 +98,6 @@ class Job:
     def work_type_name(self) -> str:
         """回線工事か光テレビか。"""
         return WORK_TYPE_NAMES[self.work_type]
-
-    @property
-    def is_needed(self) -> bool:
-        """作る必要がある工事か。回線工事は必ず要り、光テレビは要否で決まる。"""
-        return self.work_type == LINE_WORK or self.tv_need == TV_NEEDED
 
 
 def receipt_kind_digit(receipt_kind: str) -> str:
@@ -136,8 +130,8 @@ def read_masters(access: AccessDatabase) -> Masters:
 def to_jobs(table: Table, masters: Masters) -> list[Job]:
     """パススルークエリの表を案件にする。
 
-    1 行から回線工事と光テレビの 2 件を作る。光テレビが不要でも、ここでは捨てない
-    （作らなかった理由を結果のリストに出すため）。同じ案件の行は 1 件にまとめる。
+    1 行から回線工事の 1 件を作り、光テレビが要る行は光テレビの 1 件も作る。
+    同じ案件の行は 1 件にまとめる。
     """
     if len(table) == 0:
         # 0 件のときは Access から列名が取れないので、列の確認はしない
@@ -158,12 +152,12 @@ def to_jobs(table: Table, masters: Masters) -> list[Job]:
     jobs: dict[tuple[str, ...], Job] = {}
     for row in table:
         team = normalize(row[COL_TEAM]) or masters.team_by_route.get(normalize(row[COL_ROUTE]), "")
-        for work_type in WORK_TYPE_NAMES:
+        needs_tv = normalize(row[COL_TV_NEED]) == TV_NEEDED
+        for work_type in (LINE_WORK, TV_WORK) if needs_tv else (LINE_WORK,):
             job = Job(
                 receipt_no=normalize(row[COL_RECEIPT_NO]),
                 receipt_kind=normalize(row[COL_RECEIPT_KIND]),
                 work_type=work_type,
-                tv_need=normalize(row[COL_TV_NEED]) if work_type == TV_WORK else "",
                 old_new=normalize(row[COL_OLD_NEW]),
                 customer_id=normalize(row[COL_CUSTOMER_ID]),
                 contractor=normalize(row[COL_CONTRACTOR]),
@@ -174,7 +168,6 @@ def to_jobs(table: Table, masters: Masters) -> list[Job]:
                 job.receipt_no,
                 job.receipt_kind,
                 job.work_type,
-                job.tv_need,
                 job.old_new,
                 job.customer_id,
             )
