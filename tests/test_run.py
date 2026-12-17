@@ -163,8 +163,8 @@ class TestLineAndTv:
             ("日程調整依頼（〇〇／回線）", Status.MATCHED_BY_CUSTOMER, Status.CREATED),
             ("日程調整依頼（〇〇／光テレビ）", Status.CREATED, Status.MATCHED_BY_CUSTOMER),
             ("日程調整依頼(〇〇/光ﾃﾚﾋﾞ)", Status.CREATED, Status.MATCHED_BY_CUSTOMER),
-            # 見分けられない件名は、二重に作らないよう両方に数える
-            ("日程調整依頼", Status.MATCHED_BY_CUSTOMER, Status.MATCHED_BY_CUSTOMER),
+            # 見分けられない件名があるときは、作らずに人に確かめてもらう
+            ("日程調整依頼", Status.UNCLEAR_SUBJECT, Status.UNCLEAR_SUBJECT),
         ],
     )
     def test_task_without_link_key_is_told_apart_by_subject(self, setup, subject, line, tv) -> None:
@@ -172,6 +172,12 @@ class TestLineAndTv:
         result = setup([job("0123456789", "C1", 光テレビ要否="要")], salesforce)
 
         assert [row.status for row in result] == [line, tv]
+
+    def test_clear_subject_wins_over_unclear_one(self, setup) -> None:
+        tasks = [task("T1", "", "C1"), task("T2", "", "C1", subject="日程調整依頼（回線）")]
+        result = setup([job("0123456789", "C1")], FakeSalesforce(tasks=tasks, contacts=[CON1]))
+
+        assert (result[0].status, result[0].task_id) == (Status.MATCHED_BY_CUSTOMER, "T2")
 
     def test_unknown_receipt_kind_is_not_created(self, setup) -> None:
         """11 桁目が決められないまま作ると、違う連携キーのタスクになる。"""
@@ -200,7 +206,9 @@ class TestLineAndTv:
 class TestMatchByCustomerID:
     @pytest.mark.parametrize("key", ["", "999999999999", "9999999999", "01"])
     def test_task_with_unusable_link_key_matches_by_customer_id(self, setup, key) -> None:
-        salesforce = FakeSalesforce(tasks=[task("T1", key, "C1")], contacts=[])
+        salesforce = FakeSalesforce(
+            tasks=[task("T1", key, "C1", subject="日程調整依頼（回線）")], contacts=[]
+        )
         result = setup([job("0123456789", "C1")], salesforce)
 
         assert _status(result, "0123456789") == Status.MATCHED_BY_CUSTOMER

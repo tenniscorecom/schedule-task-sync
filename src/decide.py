@@ -29,6 +29,7 @@ class Status:
     MATCHED_BY_KEY = "作成済み（連携キー）"
     KEY_WITHOUT_CONTACT = "要確認（連携キーのタスクにコンタクトが無い）"
     MATCHED_BY_CUSTOMER = "作成済み（お客様ID）"
+    UNCLEAR_SUBJECT = "要確認（件名から回線か光テレビか分からない）"
     DISABLED = "マスタで無効"
     EXCLUDED = "対象外の条件"
     NO_CONTACT = "コンタクトが無い"
@@ -46,6 +47,7 @@ OUTCOMES = {
     Status.MATCHED_BY_KEY: Outcome.NOT_NEEDED,
     Status.KEY_WITHOUT_CONTACT: Outcome.FAILED,
     Status.MATCHED_BY_CUSTOMER: Outcome.NOT_NEEDED,
+    Status.UNCLEAR_SUBJECT: Outcome.FAILED,
     Status.DISABLED: Outcome.NOT_NEEDED,
     Status.EXCLUDED: Outcome.NOT_NEEDED,
     Status.NO_CONTACT: Outcome.FAILED,
@@ -122,21 +124,16 @@ def _find_existing(job: Job, tasks: list[Task]) -> Decision | None:
 
     # 2. 連携キーが使えないタスクが、同じお客様のコンタクトに紐付いている
     #    （連携キーが正しく入ったタスクは別の案件のものなので数えない）
-    for task in schedule_tasks:
-        if (
-            job.customer_id
-            and task.key in INVALID_KEYS
-            and task.customer_id == job.customer_id
-            and _is_same_work(job, task)
-        ):
+    customer_tasks = [
+        task
+        for task in schedule_tasks
+        if job.customer_id and task.key in INVALID_KEYS and task.customer_id == job.customer_id
+    ]
+    for task in customer_tasks:
+        if SUBJECT_WORDS[job.work_type] in task.subject:
             return Decision(Status.MATCHED_BY_CUSTOMER, task_id=task.task_id)
+    for task in customer_tasks:
+        if not any(word in task.subject for word in SUBJECT_WORDS.values()):
+            # この案件のタスクかもしれないので、作らずに人に確かめてもらう
+            return Decision(Status.UNCLEAR_SUBJECT, f"件名「{task.subject}」", task.task_id)
     return None
-
-
-def _is_same_work(job: Job, task: Task) -> bool:
-    """回線工事か光テレビかを、件名の言葉で見分ける。
-
-    どちらの言葉も無い件名は見分けられないので、二重に作らないよう両方の工事のタスクとみなす。
-    """
-    words = [word for word in SUBJECT_WORDS.values() if word in task.subject]
-    return not words or SUBJECT_WORDS[job.work_type] in words
