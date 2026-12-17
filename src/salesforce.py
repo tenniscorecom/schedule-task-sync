@@ -13,7 +13,7 @@ from comken.toolbox.salesforce.client import SalesforceBase
 # ── API 名 ── TODO: 実際の名前に直す
 TASK_OBJECT = "Task2__c"
 TASK_SUBJECT = "Subject__c"
-TASK_KEY = "LinkKey__c"  # 連携キー（受付番号 10 桁 + 受付区分 + 工事区分）
+TASK_KEY = "LinkKey__c"  # 連携キー（受付番号 10 桁 + 受付区分 + 工事）
 TASK_CONTACT = "Contact__c"
 TASK_BODY = "Body__c"
 TASK_WORK_COMPANY = "WorkCompany__c"
@@ -40,7 +40,7 @@ def find_tasks(
     """連携キーが受付番号で始まるか、コンタクトがお客様ID のタスクを、件名を問わず取る。"""
     # 受付番号は数字10桁。それ以外は連携キーと一致しようがない（LIKE に入れると _ などが
     # ワイルドカードとして働くので、数字10桁だけを並べる）
-    # 同じ受付番号は工事区分の数だけ来るので、1 つにまとめる（LIKE で両方の区分が取れる）
+    # 同じ受付番号は回線工事と光テレビで 2 回来るので、1 つにまとめる（LIKE で両方取れる）
     numbers = dict.fromkeys(no for no in receipt_nos if re.fullmatch(r"\d{10}", no))
     conditions = [f"{TASK_KEY} LIKE '{no}%'" for no in numbers]
     customer_ids = [customer_id for customer_id in customer_ids if customer_id]

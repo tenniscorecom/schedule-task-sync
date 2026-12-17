@@ -1,7 +1,7 @@
 """案件に日程調整依頼タスク（タスク2）が無ければ作る。全体の流れ。
 
-1. Access から案件とマスタを読む（施工班が空ならルート局から補う）
-2. 案件 100 件ずつ、そのタスクとコンタクトを Salesforce から取り、案件ごとに判定する
+1. Access から案件とマスタを読む（クエリの 1 行から、回線工事と光テレビの 2 件を作る）
+2. 案件 200 件ずつ、そのタスクとコンタクトを Salesforce から取り、案件ごとに判定する
 3. 作る案件は、マスタから本文・作業会社・所有者を組み立て、まとめて作る
 4. 判定をログに出し、全部の案件の結果を Excel のリストに書く
 """
@@ -28,8 +28,9 @@ logger = logging.getLogger(__name__)
 SALESFORCE_SITE = Solution
 SALESFORCE_SANDBOX = True
 
-# 1 回の SOQL に並べる案件の数。SOQL は URL に載るので、長くしすぎると Salesforce に断られる
-CHUNK_SIZE = 100
+# 1 回に Salesforce へ聞く案件の数。1 つの受付番号が 2 件になるので、受付番号 100 個分。
+# SOQL は URL に載るので、長くしすぎると Salesforce に断られる
+CHUNK_SIZE = 200
 # 1 回に作るタスクの数。途中で通信が切れても、前の回までに作れた分は結果に残る
 CREATE_SIZE = 200
 
@@ -74,7 +75,7 @@ def judge(
 
 
 def mark_same_keys(result: list[Judgement]) -> None:
-    """お客様ID か新旧区分コードだけが違う案件は連携キーが同じなので、先の 1 件だけを作る。"""
+    """連携キーが同じ案件（お客様ID か新旧区分コードだけが違う）は、先の 1 件だけを作る。"""
     link_keys: set[str] = set()
     for row in result:
         if row.status != Status.TO_CREATE:

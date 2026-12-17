@@ -26,14 +26,19 @@ COL_CONTRACTOR = "工事委託会社"
 COL_WORK_COMPANY = "作業会社"
 COL_TEAM = "施工班"
 COL_ROUTE = "ルート局"
-COL_WORK_TYPE = "工事区分"
 COL_OLD_NEW = "新旧区分コード"
+COL_RECEIPT_KIND = "受付区分"
+COL_TV_NEED = "光テレビ要否"
 
-# 工事区分 → 名前。連携キーの 12 桁目になる
-WORK_TYPES = {"1": "回線工事", "2": "光テレビ", "3": "STB"}
-# 連携キーの 11 桁目（受付区分: 回線の新規申し込みかどうか）。
-# パススルークエリで受付区分が 0 の行だけを取るので、いつも 0
-RECEIPT_KIND = "0"
+# 連携キーの 11 桁目。受付区分の文言 → 番号。文言が増えたらここに足す
+# TODO: 実際の文言に直す
+RECEIPT_KIND_DIGITS = {"回線新規契約": "0"}
+# 連携キーの 12 桁目（3 は STB。このツールでは作らない）
+LINE_WORK = "1"
+TV_WORK = "2"
+WORK_TYPE_NAMES = {LINE_WORK: "回線工事", TV_WORK: "光テレビ"}
+# 光テレビ要否がこの値のときだけ、回線工事に加えて光テレビのタスクも作る（「否」と空欄は作らない）
+TV_NEEDED = "要"
 
 
 class Master(NamedTuple):
@@ -67,10 +72,12 @@ class Masters:
 
 @dataclass(frozen=True)
 class Job:
-    """案件 1 件（工事区分ごと。同じ受付番号でも回線工事と光テレビは別の案件として扱う）。"""
+    """案件 1 件（クエリの 1 行から、回線工事と光テレビの 2 件を作る）。"""
 
     receipt_no: str
-    work_type: str  # 工事区分（WORK_TYPES のキー。それ以外の値もありうる）
+    receipt_kind: str  # 受付区分の文言
+    work_type: str  # LINE_WORK か TV_WORK
+    tv_need: str  # 光テレビ要否。回線工事の案件では使わないので空
     old_new: str  # 新旧区分コード
     customer_id: str
     contractor: str  # 工事委託会社
@@ -79,8 +86,9 @@ class Job:
 
     @property
     def link_key(self) -> str:
-        """Salesforce の連携キー（受付番号 10 桁 + 受付区分 + 工事区分）。"""
-        return f"{self.receipt_no}{RECEIPT_KIND}{self.work_type}"
+        """Salesforce の連携キー（12 桁）。受付区分の番号が分からなければ空文字。"""
+        kind_digit = receipt_kind_digit(self.receipt_kind)
+        return f"{self.receipt_no}{kind_digit}{self.work_type}" if kind_digit else ""
 
     @property
     def label(self) -> str:
@@ -89,8 +97,21 @@ class Job:
 
     @property
     def work_type_name(self) -> str:
-        """工事区分の名前。知らない区分は、値のまま返す。"""
-        return WORK_TYPES.get(self.work_type, self.work_type)
+        """回線工事か光テレビか。"""
+        return WORK_TYPE_NAMES[self.work_type]
+
+    @property
+    def is_needed(self) -> bool:
+        """作る必要がある工事か。回線工事は必ず要り、光テレビは要否で決まる。"""
+        return self.work_type == LINE_WORK or self.tv_need == TV_NEEDED
+
+
+def receipt_kind_digit(receipt_kind: str) -> str:
+    """連携キーの 11 桁目を、受付区分の文言から決める。知らない文言なら空文字。
+
+    0 と決めつけると、違う連携キーのタスクを作ってしまうので、知らない文言は作らずに知らせる。
+    """
+    return RECEIPT_KIND_DIGITS.get(receipt_kind, "")
 
 
 def read_masters(access: AccessDatabase) -> Masters:
@@ -115,8 +136,8 @@ def read_masters(access: AccessDatabase) -> Masters:
 def to_jobs(table: Table, masters: Masters) -> list[Job]:
     """パススルークエリの表を案件にする。
 
-    対象外の案件もここでは捨てない（作らなかった理由を結果のリストに出すため）。
-    キー（受付番号・工事区分・お客様ID・新旧区分コード）が全部同じ行は 1 件にまとめる。
+    1 行から回線工事と光テレビの 2 件を作る。光テレビが不要でも、ここでは捨てない
+    （作らなかった理由を結果のリストに出すため）。同じ案件の行は 1 件にまとめる。
     """
     if len(table) == 0:
         # 0 件のときは Access から列名が取れないので、列の確認はしない
@@ -129,23 +150,35 @@ def to_jobs(table: Table, masters: Masters) -> list[Job]:
         COL_WORK_COMPANY,
         COL_TEAM,
         COL_ROUTE,
-        COL_WORK_TYPE,
         COL_OLD_NEW,
+        COL_RECEIPT_KIND,
+        COL_TV_NEED,
     )
 
-    jobs: dict[tuple[str, str, str, str], Job] = {}
+    jobs: dict[tuple[str, ...], Job] = {}
     for row in table:
         team = normalize(row[COL_TEAM]) or masters.team_by_route.get(normalize(row[COL_ROUTE]), "")
-        job = Job(
-            receipt_no=normalize(row[COL_RECEIPT_NO]),
-            work_type=normalize(row[COL_WORK_TYPE]),
-            old_new=normalize(row[COL_OLD_NEW]),
-            customer_id=normalize(row[COL_CUSTOMER_ID]),
-            contractor=normalize(row[COL_CONTRACTOR]),
-            work_company=normalize(row[COL_WORK_COMPANY]),
-            team=team,
-        )
-        # パススルーの結合で同じ案件が何行も出ることがあるので、先の行だけを使う
-        jobs.setdefault((job.receipt_no, job.work_type, job.customer_id, job.old_new), job)
+        for work_type in WORK_TYPE_NAMES:
+            job = Job(
+                receipt_no=normalize(row[COL_RECEIPT_NO]),
+                receipt_kind=normalize(row[COL_RECEIPT_KIND]),
+                work_type=work_type,
+                tv_need=normalize(row[COL_TV_NEED]) if work_type == TV_WORK else "",
+                old_new=normalize(row[COL_OLD_NEW]),
+                customer_id=normalize(row[COL_CUSTOMER_ID]),
+                contractor=normalize(row[COL_CONTRACTOR]),
+                work_company=normalize(row[COL_WORK_COMPANY]),
+                team=team,
+            )
+            key = (
+                job.receipt_no,
+                job.receipt_kind,
+                job.work_type,
+                job.tv_need,
+                job.old_new,
+                job.customer_id,
+            )
+            # パススルーの結合で同じ案件が何行も出ることがあるので、先の行だけを使う
+            jobs.setdefault(key, job)
     logger.info("案件を読みました: %d 件（クエリは %d 行）", len(jobs), len(table))
     return list(jobs.values())

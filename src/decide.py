@@ -7,8 +7,6 @@ from src.salesforce import Task
 
 SCHEDULE_SUBJECT = "日程調整依頼"
 
-# タスクを作る工事区分（回線工事・光テレビ）
-TARGET_WORK_TYPES = frozenset({"1", "2"})
 # 連携が正しくできていないタスクに入っている連携キー。これらはお客様ID で突き合わせる
 INVALID_KEYS = frozenset({"", "9" * 12, "9" * 10, "01"})
 
@@ -25,7 +23,8 @@ class Outcome:
 class Status:
     """案件ごとの判定。"""
 
-    OTHER_WORK_TYPE = "対象外の工事区分"
+    TV_NOT_NEEDED = "光テレビは不要"
+    UNKNOWN_RECEIPT_KIND = "受付区分の番号が分からない"
     MATCHED_BY_KEY = "作成済み（連携キー）"
     KEY_WITHOUT_CONTACT = "要確認（連携キーのタスクにコンタクトが無い）"
     MATCHED_BY_CUSTOMER = "作成済み（お客様ID）"
@@ -42,7 +41,8 @@ class Status:
 
 
 OUTCOMES = {
-    Status.OTHER_WORK_TYPE: Outcome.NOT_NEEDED,
+    Status.TV_NOT_NEEDED: Outcome.NOT_NEEDED,
+    Status.UNKNOWN_RECEIPT_KIND: Outcome.FAILED,
     Status.MATCHED_BY_KEY: Outcome.NOT_NEEDED,
     Status.KEY_WITHOUT_CONTACT: Outcome.FAILED,
     Status.MATCHED_BY_CUSTOMER: Outcome.NOT_NEEDED,
@@ -84,8 +84,10 @@ def decide(
     タスクがもうあるかを、有効・無効などの条件より先に調べる。逆にすると「もうあるから
     作らなかった」と「条件で外したから作らなかった」を見分けられない。
     """
-    if job.work_type not in TARGET_WORK_TYPES:
-        return Decision(Status.OTHER_WORK_TYPE)
+    if not job.is_needed:
+        return Decision(Status.TV_NOT_NEEDED, f"光テレビ要否が「{job.tv_need or '空欄'}」")
+    if not job.link_key:
+        return Decision(Status.UNKNOWN_RECEIPT_KIND, f"受付区分が「{job.receipt_kind or '空欄'}」")
 
     if found := _find_existing(job, tasks):
         return found
@@ -110,8 +112,8 @@ def _find_existing(job: Job, tasks: list[Task]) -> Decision | None:
     """案件のタスクがもうあれば、その判定を返す。"""
     schedule_tasks = [task for task in tasks if SCHEDULE_SUBJECT in task.subject]
 
-    # 1. 連携キー（受付番号 + 受付区分 + 工事区分）が同じタスクがある
-    #    （受付番号が同じでも工事区分が違えば、別のタスク）
+    # 1. 連携キー（受付番号 + 受付区分 + 工事）が同じタスクがある
+    #    （受付番号が同じでも、回線工事と光テレビは別のタスク）
     same_job = [task for task in schedule_tasks if task.key == job.link_key]
     for task in same_job:
         if task.has_contact:

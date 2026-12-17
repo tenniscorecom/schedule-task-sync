@@ -16,7 +16,15 @@ from comken.toolbox.excel import Excel
 import src.decide as decide_module
 import src.new_task as new_task_module
 import src.run as run_module
-from src.access import COL_OLD_NEW, COL_WORK_TYPE, LEAD_DAYS_MASTER, OWNER_MASTER, RECEIPT_QUERY
+from src.access import (
+    COL_OLD_NEW,
+    COL_RECEIPT_KIND,
+    COL_TV_NEED,
+    LEAD_DAYS_MASTER,
+    LINE_WORK,
+    OWNER_MASTER,
+    RECEIPT_QUERY,
+)
 from src.decide import OUTCOMES, Outcome, Status
 from src.result_list import Judgement
 from src.run import run
@@ -45,7 +53,8 @@ def job(
         "作業会社": "作業A",
         "施工班": team,
         "ルート局": route,
-        COL_WORK_TYPE: "1",  # 回線工事
+        COL_RECEIPT_KIND: "回線新規契約",
+        COL_TV_NEED: "否",  # 回線工事だけ
         COL_OLD_NEW: "1",
     } | columns
 
@@ -72,14 +81,17 @@ def setup(tmp_path, monkeypatch):
 
 
 def _row(result: list[Judgement], receipt_no: str) -> Judgement:
+    """受付番号の、回線工事の判定（1 行から回線工事・光テレビの順に 2 件できる）。"""
     return next(row for row in result if row.job.receipt_no == receipt_no)
 
 
 def _read_list(folder: Path) -> list[dict[str, object]]:
+    """結果のリストから、光テレビが不要だった案件を除いて読む。"""
     (path,) = folder.glob("タスク作成結果_*.xlsx")
     with Excel(path, read_only=True) as book:
         assert book.list_sheets() == ["PY_タスク作成結果"]  # 空のシートが残らない
-        return book.read("PY_タスク作成結果").to_rows()
+        rows = book.read("PY_タスク作成結果").to_rows()
+    return [row for row in rows if row["判定"] != Status.TV_NOT_NEEDED]
 
 
 def _status(result: list[Judgement], receipt_no: str) -> str:
@@ -133,34 +145,53 @@ class TestMatchByLinkKey:
         assert _status(result, "0012345678") == Status.MATCHED_BY_KEY
 
 
-class TestWorkType:
-    """連携キーの 12 桁目は工事区分（1: 回線工事、2: 光テレビ）。区分ごとにタスクを作る。"""
+class TestLineAndTv:
+    """回線工事は必ず、光テレビは「光テレビ要否」が「要」のときだけタスクを作る。"""
 
-    def test_other_work_type_of_same_job_is_created(self, setup) -> None:
+    def test_both_tasks_are_created_when_tv_is_needed(self, setup) -> None:
+        salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
+        setup([job("0123456789", "C1", 光テレビ要否="要")], salesforce)
+
+        link_keys = [record[TASK_KEY] for _, record in salesforce.inserted]
+        assert link_keys == ["012345678901", "012345678902"]
+
+    def test_only_missing_one_is_created(self, setup) -> None:
         salesforce = FakeSalesforce(tasks=[task("T1", "012345678901", "C1")], contacts=[CON1])
-        result = setup([job("0123456789", "C1"), job("0123456789", "C1", 工事区分="2")], salesforce)
+        result = setup([job("0123456789", "C1", 光テレビ要否="要")], salesforce)
 
         assert [row.status for row in result] == [Status.MATCHED_BY_KEY, Status.CREATED]
-        assert [record[TASK_KEY] for _, record in salesforce.inserted] == ["012345678902"]
 
-    @pytest.mark.parametrize("work_type", ["3", "", "9"])
-    def test_other_work_type_is_listed_but_not_created(self, setup, work_type) -> None:
+    @pytest.mark.parametrize(("value", "shown"), [("否", "否"), (None, "空欄")])
+    def test_tv_not_needed_is_listed_with_reason(self, setup, value, shown) -> None:
+        # お客様ID で見つかるタスクがあっても、光テレビは「作成済み」ではなく「不要」
+        salesforce = FakeSalesforce(tasks=[task("T1", "", "C1")], contacts=[CON1])
+        result = setup([job("0123456789", "C1", 光テレビ要否=value)], salesforce)
+
+        assert [row.status for row in result] == [Status.MATCHED_BY_CUSTOMER, Status.TV_NOT_NEEDED]
+        assert shown in result[1].reason
+
+    def test_unknown_receipt_kind_is_not_created(self, setup) -> None:
+        """11 桁目が決められないまま作ると、違う連携キーのタスクになる。"""
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
-        result = setup([job("0123456789", "C1", 工事区分=work_type)], salesforce)
+        result = setup([job("0123456789", "C1", 受付区分="知らない区分")], salesforce)
 
-        assert _status(result, "0123456789") == Status.OTHER_WORK_TYPE
+        assert _status(result, "0123456789") == Status.UNKNOWN_RECEIPT_KIND
+        assert "知らない区分" in _row(result, "0123456789").reason
         assert salesforce.inserted == []
 
-    def test_created_task_is_found_by_link_key_next_time(self, setup) -> None:
+    def test_created_tasks_are_found_by_link_key_next_time(self, setup) -> None:
         """作るタスクに連携キーを入れるので、やり直すと「作成済み（連携キー）」になる。"""
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
-        setup([job("0123456789", "C1", 工事区分="2")], salesforce)
-        (_, record) = salesforce.inserted[0]
-        salesforce.tasks = [task("T1", record[TASK_KEY], "C1")]
+        rows = [job("0123456789", "C1", 光テレビ要否="要")]
+        setup(rows, salesforce)
+        salesforce.tasks = [
+            task(f"T{n}", record[TASK_KEY], "C1")
+            for n, (_, record) in enumerate(salesforce.inserted)
+        ]
 
-        result = setup([job("0123456789", "C1", 工事区分="2")], salesforce)
+        result = setup(rows, salesforce)
 
-        assert result[0].status == Status.MATCHED_BY_KEY
+        assert [row.status for row in result] == [Status.MATCHED_BY_KEY, Status.MATCHED_BY_KEY]
 
 
 class TestMatchByCustomerID:
@@ -255,7 +286,7 @@ class TestCreateTask:
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
         result = setup([job("0123456789", "C1"), job("0123456789", "C1")], salesforce)
 
-        assert len(result) == 1
+        assert len(result) == 2  # 回線工事と光テレビ
         assert len(salesforce.inserted) == 1
 
 
@@ -292,7 +323,8 @@ class TestNotCreatedByRule:
             [job("0123456789", "C1"), job("0123456789", "C1", 新旧区分コード="2")], salesforce
         )
 
-        assert [row.status for row in result] == [Status.CREATED, Status.SAME_KEY]
+        line = [row.status for row in result if row.job.work_type == LINE_WORK]
+        assert line == [Status.CREATED, Status.SAME_KEY]
         assert len(salesforce.inserted) == 1
 
 
@@ -308,7 +340,7 @@ class TestResultList:
                 job("0123456789", "C1"),
                 job("0123456780", "C1"),
                 job("0123456781", "0003"),
-                job("0123456782", "C2", 工事区分="2", 新旧区分コード="01"),
+                job("0123456782", "C2", 光テレビ要否="要", 新旧区分コード="01"),
             ],
             salesforce,
         )
@@ -319,14 +351,15 @@ class TestResultList:
             (Outcome.FAILED, Status.REJECTED, ""),
             (Outcome.FAILED, Status.NO_CONTACT, ""),
             (Outcome.CREATED, Status.CREATED, "NEW1"),
+            (Outcome.CREATED, Status.CREATED, "NEW2"),
         ]
         assert "FIELD_INTEGRITY_EXCEPTION" in str(rows[1]["理由"])
         # 番号は文字のまま（先頭の 0 が消えない）
         assert rows[2]["お客様ID"] == "0003"
         assert rows[3]["新旧区分コード"] == "01"
         assert rows[3]["受付番号"] == "0123456782"
-        assert rows[3]["工事区分"] == "光テレビ"
-        assert rows[3]["連携キー"] == "012345678202"
+        assert rows[4]["工事"] == "光テレビ"
+        assert rows[4]["連携キー"] == "012345678202"
 
     def test_dry_run_writes_list(self, setup, tmp_path) -> None:
         """作る前に中身を確かめられるよう、dry-run でもリストは書く。"""
@@ -362,7 +395,7 @@ class TestResultList:
 
 class TestQueries:
     def test_queries_are_split_into_chunks(self, setup, monkeypatch) -> None:
-        monkeypatch.setattr(run_module, "CHUNK_SIZE", 2)
+        monkeypatch.setattr(run_module, "CHUNK_SIZE", 4)  # 回線工事と光テレビで 2 行分
         salesforce = FakeSalesforce(tasks=[], contacts=[])
         setup([job(f"000000000{index}", f"C{index}") for index in range(5)], salesforce)
 
