@@ -10,10 +10,11 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from comken.core.table import Table
-from comken.exceptions import SalesforceInsertError
+from comken.exceptions import SalesforceError, SalesforceInsertError
 from comken.runtime import is_dry_run
 
 from src.access import (
+    ENABLED_MASTER,
     LEAD_DAYS_MASTER,
     OWNER_MASTER,
     RECEIPT_QUERY,
@@ -47,6 +48,8 @@ class FakeSalesforce:
         self.inserted: list[tuple[str, dict[str, Any]]] = []
         # このコンタクトに紐付けるタスクは Salesforce に断られる
         self.rejected_contacts: set[str] = set()
+        # このコンタクトに紐付けるタスクを送ると、通信が切れる
+        self.disconnected_contacts: set[str] = set()
 
     def __enter__(self) -> "FakeSalesforce":
         return self
@@ -90,6 +93,8 @@ class FakeSalesforce:
         """本物と同じく、作れない行があっても残りを作り、最後に例外で知らせる。"""
         # dry-run 中に呼ばれたら、作らずに確かめるという約束が破れている
         assert not is_dry_run()
+        if any(data.get(TASK_CONTACT) in self.disconnected_contacts for data in records):
+            raise SalesforceError("Salesforce に接続できませんでした")
         record_ids: list[str] = []
         failures: list[tuple[int, str]] = []
         for index, data in enumerate(records):
@@ -123,6 +128,21 @@ def _master(master: Master, pairs: dict[str, object]) -> Table:
     )
 
 
+def contractor_master(contractors: dict[str, tuple[object, object]]) -> Table:
+    """工事委託会社のマスタ。会社ごとに（日数, 有効）。"""
+    return Table(
+        [LEAD_DAYS_MASTER.key, LEAD_DAYS_MASTER.value, ENABLED_MASTER.value],
+        [
+            {
+                LEAD_DAYS_MASTER.key: name,
+                LEAD_DAYS_MASTER.value: days,
+                ENABLED_MASTER.value: enabled,
+            }
+            for name, (days, enabled) in contractors.items()
+        ],
+    )
+
+
 class FakeAccess:
     """``read_table`` で、名前ごとに決まった表を返す偽の AccessDatabase。
 
@@ -147,7 +167,7 @@ class FakeAccess:
     def reset(cls, jobs: Table) -> None:
         cls.tables = {
             RECEIPT_QUERY: jobs,
-            LEAD_DAYS_MASTER.table: _master(LEAD_DAYS_MASTER, {"委託A": 15}),
+            LEAD_DAYS_MASTER.table: contractor_master({"委託A": (15, True)}),
             WORK_COMPANY_MASTER.table: _master(WORK_COMPANY_MASTER, {"作業A": "WC1"}),
             OWNER_MASTER.table: _master(OWNER_MASTER, {"班1": "USER1"}),
             TEAM_MASTER.table: _master(TEAM_MASTER, {"局1": "班1"}),

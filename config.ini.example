@@ -3,5 +3,5 @@
 [FILES]
 ; 案件を読む Access ファイル（Oracle へのパススルークエリが入っているもの）
 ACCESS_PATH = ./受付.accdb
-; タスクを作れなかった案件の CSV を書くフォルダ（無ければ作る）
+; 結果のリスト（Excel）を書くフォルダ（無ければ作る）
 OUTPUT_FOLDER = ./output

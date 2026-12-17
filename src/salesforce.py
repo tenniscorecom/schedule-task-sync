@@ -27,6 +27,7 @@ TASK_CUSTOMER_CODE = f"{TASK_CONTACT.removesuffix('__c')}__r.{CONTACT_CUSTOMER_C
 class Task:
     """Salesforce のタスク2 のうち、判定に使うところ。"""
 
+    task_id: str
     key: str  # 連携キー
     subject: str
     has_contact: bool  # コンタクトが紐付いているか
@@ -48,12 +49,13 @@ def find_tasks(
     if not conditions:
         return []
     rows = salesforce.query_rows(f"""
-SELECT {TASK_KEY}, {TASK_SUBJECT}, {TASK_CONTACT}, {TASK_CUSTOMER_CODE}
+SELECT Id, {TASK_KEY}, {TASK_SUBJECT}, {TASK_CONTACT}, {TASK_CUSTOMER_CODE}
 FROM {TASK_OBJECT}
 WHERE {" OR ".join(conditions)}
 """)
     return [
         Task(
+            task_id=str(row["Id"]),
             key=str(row.get(TASK_KEY, "")).strip(),
             subject=str(row.get(TASK_SUBJECT, "")),
             has_contact=bool(row.get(TASK_CONTACT)),

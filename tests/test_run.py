@@ -1,4 +1,4 @@
-"""run() 全体: 案件ごとの判定、タスクの作成、作れなかった案件の CSV。
+"""run() 全体: 案件ごとの判定、タスクの作成、結果のリスト。
 
 Access と Salesforce は tests/fakes.py の偽物に差し替える。
 """
@@ -10,13 +10,16 @@ from pathlib import Path
 import pytest
 from comken import Config, dry_run
 from comken.core.table import Table
-from comken.toolbox.csv import CSV
+from comken.exceptions import SalesforceError
+from comken.toolbox.excel import Excel
 
+import src.decide as decide_module
 import src.new_task as new_task_module
 import src.run as run_module
-from src.access import COL_WORK_TYPE, LEAD_DAYS_MASTER, OWNER_MASTER, RECEIPT_QUERY
-from src.decide import Status
-from src.run import Judgement, run
+from src.access import COL_OLD_NEW, COL_WORK_TYPE, LEAD_DAYS_MASTER, OWNER_MASTER, RECEIPT_QUERY
+from src.decide import OUTCOMES, Outcome, Status
+from src.result_list import Judgement
+from src.run import run
 from src.salesforce import (
     TASK_BODY,
     TASK_CONTACT,
@@ -26,7 +29,7 @@ from src.salesforce import (
     TASK_SUBJECT,
     TASK_WORK_COMPANY,
 )
-from tests.fakes import SUBJECT, FakeAccess, FakeSalesforce, task
+from tests.fakes import SUBJECT, FakeAccess, FakeSalesforce, contractor_master, task
 
 CON1 = {"Id": "CON1", "CustomerCode": "C1"}
 
@@ -43,6 +46,7 @@ def job(
         "施工班": team,
         "ルート局": route,
         COL_WORK_TYPE: "1",  # 回線工事
+        COL_OLD_NEW: "1",
     } | columns
 
 
@@ -69,6 +73,13 @@ def setup(tmp_path, monkeypatch):
 
 def _row(result: list[Judgement], receipt_no: str) -> Judgement:
     return next(row for row in result if row.job.receipt_no == receipt_no)
+
+
+def _read_list(folder: Path) -> list[dict[str, object]]:
+    (path,) = folder.glob("タスク作成結果_*.xlsx")
+    with Excel(path, read_only=True) as book:
+        assert book.list_sheets() == ["PY_タスク作成結果"]  # 空のシートが残らない
+        return book.read("PY_タスク作成結果").to_rows()
 
 
 def _status(result: list[Judgement], receipt_no: str) -> str:
@@ -132,11 +143,12 @@ class TestWorkType:
         assert [row.status for row in result] == [Status.MATCHED_BY_KEY, Status.CREATED]
         assert [record[TASK_KEY] for _, record in salesforce.inserted] == ["012345678902"]
 
-    def test_stb_is_not_read(self, setup) -> None:
+    @pytest.mark.parametrize("work_type", ["3", "", "9"])
+    def test_other_work_type_is_listed_but_not_created(self, setup, work_type) -> None:
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
-        result = setup([job("0123456789", "C1", 工事区分="3")], salesforce)
+        result = setup([job("0123456789", "C1", 工事区分=work_type)], salesforce)
 
-        assert result == []
+        assert _status(result, "0123456789") == Status.OTHER_WORK_TYPE
         assert salesforce.inserted == []
 
     def test_created_task_is_found_by_link_key_next_time(self, setup) -> None:
@@ -149,13 +161,6 @@ class TestWorkType:
         result = setup([job("0123456789", "C1", 工事区分="2")], salesforce)
 
         assert result[0].status == Status.MATCHED_BY_KEY
-
-    def test_failures_csv_has_work_type(self, setup, tmp_path) -> None:
-        setup([job("0123456789", "C1", 工事区分="2")], FakeSalesforce(tasks=[], contacts=[]))
-
-        (path,) = (tmp_path / "out").glob("*.csv")
-        with CSV(path) as csv_file:
-            assert csv_file.read().to_rows()[0]["工事区分"] == "光テレビ"
 
 
 class TestMatchByCustomerID:
@@ -211,7 +216,7 @@ class TestCreateTask:
         assert salesforce.inserted == []
 
     def test_lead_days_from_master(self, setup) -> None:
-        FakeAccess.set_master(LEAD_DAYS_MASTER, {"委託A": 31})
+        FakeAccess.tables[LEAD_DAYS_MASTER.table] = contractor_master({"委託A": (31, True)})
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
         setup([job("0123456789", "C1")], salesforce)
 
@@ -234,7 +239,7 @@ class TestCreateTask:
         result = setup([job("0123456789", "C1"), job("0123456780", "C2")], salesforce)
 
         rejected = _row(result, "0123456789")
-        assert rejected.status == Status.FAILED
+        assert rejected.status == Status.REJECTED
         assert "FIELD_INTEGRITY_EXCEPTION" in rejected.reason
         assert _row(result, "0123456780").status == Status.CREATED
 
@@ -254,31 +259,105 @@ class TestCreateTask:
         assert len(salesforce.inserted) == 1
 
 
-class TestFailuresCsv:
-    def test_jobs_to_fix_are_written(self, setup, tmp_path) -> None:
-        salesforce = FakeSalesforce(tasks=[task("T1", "012345678901", "C9")], contacts=[CON1])
+class TestNotCreatedByRule:
+    """タスクが無くても作らない決まりの案件。もうあるタスクを先に調べるので、理由を見分けられる。"""
+
+    def test_disabled_contractor_is_not_created(self, setup) -> None:
+        FakeAccess.tables[LEAD_DAYS_MASTER.table] = contractor_master({"委託A": (15, False)})
+        salesforce = FakeSalesforce(tasks=[task("T1", "012345678901", "C1")], contacts=[CON1])
+        result = setup([job("0123456789", "C1"), job("0123456780", "C1")], salesforce)
+
+        assert _status(result, "0123456789") == Status.MATCHED_BY_KEY
+        assert _status(result, "0123456780") == Status.DISABLED
+        assert "委託A" in _row(result, "0123456780").reason
+        assert salesforce.inserted == []
+
+    def test_excluded_job_has_its_reason(self, setup, monkeypatch) -> None:
+        monkeypatch.setattr(
+            decide_module,
+            "exclusion_reason",
+            lambda job: "お客様の条件" if job.customer_id == "C1" else "",
+        )
+        salesforce = FakeSalesforce(tasks=[], contacts=[CON1, {"Id": "CON2", "CustomerCode": "C2"}])
+        result = setup([job("0123456789", "C1"), job("0123456780", "C2")], salesforce)
+
+        assert _row(result, "0123456789").status == Status.EXCLUDED
+        assert _row(result, "0123456789").reason == "お客様の条件"
+        assert _status(result, "0123456780") == Status.CREATED
+
+    def test_same_link_key_creates_one_task(self, setup) -> None:
+        """新旧区分コードだけが違う行は連携キーが同じなので、タスクは 1 つだけ作る。"""
+        salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
+        result = setup(
+            [job("0123456789", "C1"), job("0123456789", "C1", 新旧区分コード="2")], salesforce
+        )
+
+        assert [row.status for row in result] == [Status.CREATED, Status.SAME_KEY]
+        assert len(salesforce.inserted) == 1
+
+
+class TestResultList:
+    def test_every_job_is_listed_with_outcome_and_reason(self, setup, tmp_path) -> None:
+        salesforce = FakeSalesforce(
+            tasks=[task("T1", "012345678901", "C9")],
+            contacts=[CON1, {"Id": "CON2", "CustomerCode": "C2"}],
+        )
         salesforce.rejected_contacts = {"CON1"}
         setup(
             [
-                job("0123456789", "C1"),  # 作成済み → 書かない
-                job("0123456780", "C1"),  # 断られた
-                job("0123456781", "C3"),  # コンタクトが無い
+                job("0123456789", "C1"),
+                job("0123456780", "C1"),
+                job("0123456781", "0003"),
+                job("0123456782", "C2", 工事区分="2", 新旧区分コード="01"),
             ],
             salesforce,
         )
 
-        (path,) = (tmp_path / "out").glob("作れなかった案件_*.csv")
-        with CSV(path) as csv_file:
-            rows = csv_file.read().to_rows()
-        assert [(row["受付番号"], row["判定"]) for row in rows] == [
-            ("0123456780", Status.FAILED),
-            ("0123456781", Status.NO_CONTACT),
+        rows = _read_list(tmp_path / "out")
+        assert [(row["結果"], row["判定"], row["タスクID"]) for row in rows] == [
+            (Outcome.NOT_NEEDED, Status.MATCHED_BY_KEY, "T1"),
+            (Outcome.FAILED, Status.REJECTED, ""),
+            (Outcome.FAILED, Status.NO_CONTACT, ""),
+            (Outcome.CREATED, Status.CREATED, "NEW1"),
         ]
+        assert "FIELD_INTEGRITY_EXCEPTION" in str(rows[1]["理由"])
+        # 番号は文字のまま（先頭の 0 が消えない）
+        assert rows[2]["お客様ID"] == "0003"
+        assert rows[3]["新旧区分コード"] == "01"
+        assert rows[3]["受付番号"] == "0123456782"
+        assert rows[3]["工事区分"] == "光テレビ"
+        assert rows[3]["連携キー"] == "012345678202"
 
-    def test_nothing_to_fix_writes_no_file(self, setup, tmp_path) -> None:
-        setup([job("0123456789", "C1")], FakeSalesforce(tasks=[], contacts=[CON1]))
+    def test_dry_run_writes_list(self, setup, tmp_path) -> None:
+        """作る前に中身を確かめられるよう、dry-run でもリストは書く。"""
+        with dry_run():
+            setup([job("0123456789", "C1")], FakeSalesforce(tasks=[], contacts=[CON1]))
 
-        assert not (tmp_path / "out").exists()
+        (row,) = _read_list(tmp_path / "out")
+        assert (row["結果"], row["判定"]) == (Outcome.TO_CREATE, Status.TO_CREATE)
+
+    def test_disconnected_while_creating_keeps_what_was_done(
+        self, setup, tmp_path, monkeypatch
+    ) -> None:
+        monkeypatch.setattr(run_module, "CREATE_SIZE", 1)
+        contacts = [{"Id": f"CON{n}", "CustomerCode": f"C{n}"} for n in (1, 2, 3)]
+        salesforce = FakeSalesforce(tasks=[], contacts=contacts)
+        salesforce.disconnected_contacts = {"CON2"}
+
+        with pytest.raises(SalesforceError):
+            setup([job(f"012345678{n}", f"C{n}") for n in (1, 2, 3)], salesforce)
+
+        rows = _read_list(tmp_path / "out")
+        assert [row["判定"] for row in rows] == [
+            Status.CREATED,
+            Status.INTERRUPTED,
+            Status.TO_CREATE,
+        ]
+        assert "接続できません" in str(rows[1]["理由"])
+
+    def test_every_status_has_outcome(self) -> None:
+        statuses = {value for name, value in vars(Status).items() if name.isupper()}
+        assert statuses == set(OUTCOMES)
 
 
 class TestQueries:

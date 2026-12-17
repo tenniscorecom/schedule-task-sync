@@ -27,9 +27,10 @@ COL_WORK_COMPANY = "作業会社"
 COL_TEAM = "施工班"
 COL_ROUTE = "ルート局"
 COL_WORK_TYPE = "工事区分"
+COL_OLD_NEW = "新旧区分コード"
 
-# 工事区分 → 名前。連携キーの 12 桁目になる。STB（3）は対象外なので読まない
-WORK_TYPES = {"1": "回線工事", "2": "光テレビ"}
+# 工事区分 → 名前。連携キーの 12 桁目になる
+WORK_TYPES = {"1": "回線工事", "2": "光テレビ", "3": "STB"}
 # 連携キーの 11 桁目（受付区分: 回線の新規申し込みかどうか）。
 # パススルークエリで受付区分が 0 の行だけを取るので、いつも 0
 RECEIPT_KIND = "0"
@@ -46,8 +47,11 @@ class Master(NamedTuple):
 # ── マスタ ── TODO: 実際のテーブル名・列名に直す
 LEAD_DAYS_MASTER = Master("m_工事委託会社", "工事委託会社", "日数")
 WORK_COMPANY_MASTER = Master("m_作業会社", "作業会社", "SalesforceID")
+ENABLED_MASTER = Master("m_工事委託会社", "工事委託会社", "有効")
 OWNER_MASTER = Master("m_所有者", "施工班", "SalesforceID")
 TEAM_MASTER = Master("m_ルート局", "ルート局", "施工班")
+# 「有効」列がこのどれかなら有効（Access の Yes/No 型は True か -1 で読める）。空欄は無効
+ENABLED_VALUES = frozenset({"True", "-1", "1", "有効"})
 
 
 @dataclass(frozen=True)
@@ -58,6 +62,7 @@ class Masters:
     work_company_ids: dict[str, str]  # 作業会社 → Salesforce の ID
     owner_ids: dict[str, str]  # 施工班 → 所有者（ユーザー）の Salesforce の ID
     team_by_route: dict[str, str]  # ルート局 → 施工班（案件に施工班が無いときに補う）
+    disabled_contractors: frozenset[str]  # 無効になっている工事委託会社
 
 
 @dataclass(frozen=True)
@@ -65,7 +70,8 @@ class Job:
     """案件 1 件（工事区分ごと。同じ受付番号でも回線工事と光テレビは別の案件として扱う）。"""
 
     receipt_no: str
-    work_type: str  # 工事区分（WORK_TYPES のキー）
+    work_type: str  # 工事区分（WORK_TYPES のキー。それ以外の値もありうる）
+    old_new: str  # 新旧区分コード
     customer_id: str
     contractor: str  # 工事委託会社
     work_company: str  # 作業会社
@@ -78,8 +84,13 @@ class Job:
 
     @property
     def label(self) -> str:
-        """ログと CSV に出す名前（例: 0123456789（回線工事））。"""
-        return f"{self.receipt_no}（{WORK_TYPES[self.work_type]}）"
+        """ログに出す名前（例: 0123456789（回線工事））。"""
+        return f"{self.receipt_no}（{self.work_type_name}）"
+
+    @property
+    def work_type_name(self) -> str:
+        """工事区分の名前。知らない区分は、値のまま返す。"""
+        return WORK_TYPES.get(self.work_type, self.work_type)
 
 
 def read_masters(access: AccessDatabase) -> Masters:
@@ -93,22 +104,19 @@ def read_masters(access: AccessDatabase) -> Masters:
         work_company_ids={key: str(value) for key, value in lookup(WORK_COMPANY_MASTER).items()},
         owner_ids={key: str(value) for key, value in lookup(OWNER_MASTER).items()},
         team_by_route={key: normalize(value) for key, value in lookup(TEAM_MASTER).items()},
+        disabled_contractors=frozenset(
+            key
+            for key, value in lookup(ENABLED_MASTER).items()
+            if normalize(value) not in ENABLED_VALUES
+        ),
     )
-
-
-def is_target(job: Job) -> bool:
-    """Python 側で絞り込む条件（パススルークエリで絞りきれないもの）。
-
-    TODO: 条件があれば社内で書く。今は全部を対象にする。
-    """
-    return True
 
 
 def to_jobs(table: Table, masters: Masters) -> list[Job]:
     """パススルークエリの表を案件にする。
 
-    対象外の工事区分（STB など）と ``is_target`` に当たらない案件は除く。
-    同じ受付番号・工事区分は 1 件にまとめる。
+    対象外の案件もここでは捨てない（作らなかった理由を結果のリストに出すため）。
+    キー（受付番号・工事区分・お客様ID・新旧区分コード）が全部同じ行は 1 件にまとめる。
     """
     if len(table) == 0:
         # 0 件のときは Access から列名が取れないので、列の確認はしない
@@ -122,32 +130,22 @@ def to_jobs(table: Table, masters: Masters) -> list[Job]:
         COL_TEAM,
         COL_ROUTE,
         COL_WORK_TYPE,
+        COL_OLD_NEW,
     )
 
-    jobs: dict[tuple[str, str], Job] = {}
-    other_work_types = 0
+    jobs: dict[tuple[str, str, str, str], Job] = {}
     for row in table:
-        receipt_no = normalize(row[COL_RECEIPT_NO])
-        work_type = normalize(row[COL_WORK_TYPE])
-        if work_type not in WORK_TYPES:
-            other_work_types += 1
-            continue
-        if (receipt_no, work_type) in jobs:
-            continue  # パススルーの結合で同じ案件が何行も出ることがある
         team = normalize(row[COL_TEAM]) or masters.team_by_route.get(normalize(row[COL_ROUTE]), "")
-        jobs[receipt_no, work_type] = Job(
-            receipt_no=receipt_no,
-            work_type=work_type,
+        job = Job(
+            receipt_no=normalize(row[COL_RECEIPT_NO]),
+            work_type=normalize(row[COL_WORK_TYPE]),
+            old_new=normalize(row[COL_OLD_NEW]),
             customer_id=normalize(row[COL_CUSTOMER_ID]),
             contractor=normalize(row[COL_CONTRACTOR]),
             work_company=normalize(row[COL_WORK_COMPANY]),
             team=team,
         )
-    targets = [job for job in jobs.values() if is_target(job)]
-    logger.info(
-        "案件を読みました: %d 件（対象外の工事区分 %d 行、絞り込みで除いた %d 件）",
-        len(targets),
-        other_work_types,
-        len(jobs) - len(targets),
-    )
-    return targets
+        # パススルーの結合で同じ案件が何行も出ることがあるので、先の行だけを使う
+        jobs.setdefault((job.receipt_no, job.work_type, job.customer_id, job.old_new), job)
+    logger.info("案件を読みました: %d 件（クエリは %d 行）", len(jobs), len(table))
+    return list(jobs.values())

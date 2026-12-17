@@ -8,9 +8,8 @@ from comken.core.table import Table
 from comken.exceptions import TableColumnNotFoundError, TableDuplicateKeyError
 from comken.toolbox.access import AccessDatabase
 
-import src.access as access_module
-from src.access import TEAM_MASTER, Job, read_masters, to_jobs
-from tests.fakes import FakeAccess
+from src.access import ENABLED_MASTER, TEAM_MASTER, Job, read_masters, to_jobs
+from tests.fakes import FakeAccess, contractor_master
 
 
 def _access() -> AccessDatabase:
@@ -31,6 +30,7 @@ def _row(**columns: object) -> dict[str, object]:
         "施工班": "",
         "ルート局": "",
         "工事区分": "1",
+        "新旧区分コード": "1",
     } | columns
 
 
@@ -70,9 +70,26 @@ def test_duplicate_key_in_master_stops() -> None:
         read_masters(_access())
 
 
-def test_jobs_not_target_are_dropped(monkeypatch) -> None:
-    monkeypatch.setattr(access_module, "is_target", lambda job: job.customer_id != "C2")
+def test_rows_differing_in_any_key_are_kept() -> None:
+    """結果のリストに全部出すため、対象外の工事区分も捨てない。キーが全部同じ行だけまとめる。"""
+    jobs = _jobs(
+        [_row(), _row(), _row(お客様ID="C2"), _row(新旧区分コード="2"), _row(工事区分="3")]
+    )
 
-    jobs = _jobs([_row(), _row(受付番号="0123456780", お客様ID="C2")])
+    assert [(job.customer_id, job.old_new, job.work_type) for job in jobs] == [
+        ("C1", "1", "1"),
+        ("C2", "1", "1"),
+        ("C1", "2", "1"),
+        ("C1", "1", "3"),
+    ]
 
-    assert [job.customer_id for job in jobs] == ["C1"]
+
+@pytest.mark.parametrize(
+    ("value", "is_enabled"),
+    [(True, True), (-1, True), ("有効", True), (False, False), ("無効", False), (None, False)],
+)
+def test_enabled_flag_of_contractor(value, is_enabled) -> None:
+    FakeAccess.reset(Table([], []))
+    FakeAccess.tables[ENABLED_MASTER.table] = contractor_master({"委託A": (15, value)})
+
+    assert ("委託A" not in read_masters(_access()).disabled_contractors) == is_enabled

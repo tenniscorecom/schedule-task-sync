@@ -1,59 +1,128 @@
 """案件 1 件に、日程調整依頼タスクを作るかどうかを決める（README の「判定」の表と同じ順）。"""
 
-from src.access import Job
+from typing import NamedTuple
+
+from src.access import Job, Masters
 from src.salesforce import Task
 
 SCHEDULE_SUBJECT = "日程調整依頼"
 
+# タスクを作る工事区分（回線工事・光テレビ）
+TARGET_WORK_TYPES = frozenset({"1", "2"})
 # 連携が正しくできていないタスクに入っている連携キー。これらはお客様ID で突き合わせる
 INVALID_KEYS = frozenset({"", "9" * 12, "9" * 10, "01"})
+
+
+class Outcome:
+    """判定を大きく分けたもの。結果のリストの「結果」列。"""
+
+    CREATED = "作った"
+    TO_CREATE = "まだ作っていない"
+    NOT_NEEDED = "作らなかった"  # 作る必要が無い・作らない決まり
+    FAILED = "作れなかった"  # 作りたいが作れない。人が確かめて直す
 
 
 class Status:
     """案件ごとの判定。"""
 
+    OTHER_WORK_TYPE = "対象外の工事区分"
     MATCHED_BY_KEY = "作成済み（連携キー）"
     KEY_WITHOUT_CONTACT = "要確認（連携キーのタスクにコンタクトが無い）"
     MATCHED_BY_CUSTOMER = "作成済み（お客様ID）"
+    DISABLED = "マスタで無効"
+    EXCLUDED = "対象外の条件"
     NO_CONTACT = "コンタクトが無い"
     MANY_CONTACTS = "コンタクトが複数ある"
     NO_MASTER = "マスタに無い"
-    TO_CREATE = "作成対象（dry-run のため作っていない）"
+    SAME_KEY = "同じ連携キーの案件がほかにある"
+    TO_CREATE = "作成対象"
     CREATED = "作成した"
-    FAILED = "作れなかった"
+    REJECTED = "Salesforce に断られた"
+    INTERRUPTED = "途中で止まった（作れたか不明）"
 
 
-# タスクがもうあって、何もしなくてよい判定
-DONE_STATUSES = frozenset({Status.MATCHED_BY_KEY, Status.MATCHED_BY_CUSTOMER})
-# タスクを作る・作った判定。これと DONE_STATUSES 以外は、人が確かめて直す案件
-WORK_STATUSES = frozenset({Status.TO_CREATE, Status.CREATED})
+OUTCOMES = {
+    Status.OTHER_WORK_TYPE: Outcome.NOT_NEEDED,
+    Status.MATCHED_BY_KEY: Outcome.NOT_NEEDED,
+    Status.KEY_WITHOUT_CONTACT: Outcome.FAILED,
+    Status.MATCHED_BY_CUSTOMER: Outcome.NOT_NEEDED,
+    Status.DISABLED: Outcome.NOT_NEEDED,
+    Status.EXCLUDED: Outcome.NOT_NEEDED,
+    Status.NO_CONTACT: Outcome.FAILED,
+    Status.MANY_CONTACTS: Outcome.FAILED,
+    Status.NO_MASTER: Outcome.FAILED,
+    Status.SAME_KEY: Outcome.NOT_NEEDED,
+    Status.TO_CREATE: Outcome.TO_CREATE,
+    Status.CREATED: Outcome.CREATED,
+    Status.REJECTED: Outcome.FAILED,
+    Status.INTERRUPTED: Outcome.FAILED,
+}
 
 
-def decide(job: Job, tasks: list[Task], contacts: dict[str, list[str]]) -> tuple[str, str]:
-    """判定と、タスクを作るときに紐付けるコンタクトの Id を返す。"""
+class Decision(NamedTuple):
+    """判定と、その詳しい理由。"""
+
+    status: str
+    reason: str = ""
+    task_id: str = ""  # 見つかったタスク
+    contact_id: str = ""  # タスクを作るときに紐付けるコンタクト
+
+
+def exclusion_reason(job: Job) -> str:
+    """Python 側の条件で対象外にする理由を返す。対象なら空文字。
+
+    TODO: 条件があれば社内で書く。今は全部を対象にする。返した文が、そのままリストの「理由」に出る。
+    """
+    return ""
+
+
+def decide(
+    job: Job, tasks: list[Task], contacts: dict[str, list[str]], masters: Masters
+) -> Decision:
+    """案件 1 件を判定する。
+
+    タスクがもうあるかを、有効・無効などの条件より先に調べる。逆にすると「もうあるから
+    作らなかった」と「条件で外したから作らなかった」を見分けられない。
+    """
+    if job.work_type not in TARGET_WORK_TYPES:
+        return Decision(Status.OTHER_WORK_TYPE)
+
+    if found := _find_existing(job, tasks):
+        return found
+
+    # タスクは無いが、作らない決まりの案件
+    if job.contractor in masters.disabled_contractors:
+        return Decision(Status.DISABLED, f"工事委託会社「{job.contractor}」が無効")
+    if reason := exclusion_reason(job):
+        return Decision(Status.EXCLUDED, reason)
+
+    # お客様ID のコンタクトが 1 件だけなら、そのコンタクトに紐付けて作る
+    contact_ids = contacts.get(job.customer_id, [])
+    if not contact_ids:
+        return Decision(Status.NO_CONTACT, "" if job.customer_id else "お客様ID が空")
+    if len(contact_ids) > 1:
+        # どのコンタクトが申し込み顧客か決められないので、人に確かめてもらう
+        return Decision(Status.MANY_CONTACTS, f"{len(contact_ids)} 件")
+    return Decision(Status.TO_CREATE, contact_id=contact_ids[0])
+
+
+def _find_existing(job: Job, tasks: list[Task]) -> Decision | None:
+    """案件のタスクがもうあれば、その判定を返す。"""
     schedule_tasks = [task for task in tasks if SCHEDULE_SUBJECT in task.subject]
 
     # 1. 連携キー（受付番号 + 受付区分 + 工事区分）が同じタスクがある
     #    （受付番号が同じでも工事区分が違えば、別のタスク）
     same_job = [task for task in schedule_tasks if task.key == job.link_key]
+    for task in same_job:
+        if task.has_contact:
+            return Decision(Status.MATCHED_BY_KEY, task_id=task.task_id)
     if same_job:
-        if any(task.has_contact for task in same_job):
-            return Status.MATCHED_BY_KEY, ""
         # 新しく作ると同じ案件のタスクが 2 つになるので、作らずに人に直してもらう
-        return Status.KEY_WITHOUT_CONTACT, ""
+        return Decision(Status.KEY_WITHOUT_CONTACT, task_id=same_job[0].task_id)
 
     # 2. 連携キーが使えないタスクが、同じお客様のコンタクトに紐付いている
     #    （連携キーが正しく入ったタスクは別の案件のものなので数えない）
-    if job.customer_id and any(
-        task.key in INVALID_KEYS and task.customer_id == job.customer_id for task in schedule_tasks
-    ):
-        return Status.MATCHED_BY_CUSTOMER, ""
-
-    # 3. お客様ID のコンタクトが 1 件だけなら、そのコンタクトに紐付けて作る
-    contact_ids = contacts.get(job.customer_id, [])
-    if not contact_ids:
-        return Status.NO_CONTACT, ""
-    if len(contact_ids) > 1:
-        # どのコンタクトが申し込み顧客か決められないので、人に確かめてもらう
-        return Status.MANY_CONTACTS, ""
-    return Status.TO_CREATE, contact_ids[0]
+    for task in schedule_tasks:
+        if job.customer_id and task.key in INVALID_KEYS and task.customer_id == job.customer_id:
+            return Decision(Status.MATCHED_BY_CUSTOMER, task_id=task.task_id)
+    return None
