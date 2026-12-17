@@ -80,8 +80,8 @@ def judge(
     # 作る案件は、タスクに入れる中身をここで組み立てておく（まだ送らない）
     try:
         record = build_task(job, decision.contact_id, masters)
-    # 会社や施工班がマスタに無いと中身を決められないので、作らずに理由を残す
     except MissingMasterError as error:
+        # 会社や施工班がマスタに無いと中身を決められないので、作らずに理由を残す
         return Judgement(job, Status.NO_MASTER, str(error))
     return Judgement(job, Status.TO_CREATE, record=record)
 

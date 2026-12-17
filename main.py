@@ -26,11 +26,11 @@ if __name__ == "__main__":
     comken_logger.setup_local_logging()
     try:
         main()
-    # 原因と直し方が分かっているエラー。文をそのまま読めば対処できる
     except ComkenError as error:
+        # 原因と直し方が分かっているエラー。文をそのまま読めば対処できる
         logger.error("処理を中断しました: %s", error)
         raise
-    # 思いがけないエラー。調べられるよう、どこで起きたかもログに残す
     except Exception:
+        # 思いがけないエラー。調べられるよう、どこで起きたかもログに残す
         logger.exception("予期しないエラーが発生しました")
         raise
