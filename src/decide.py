@@ -8,17 +8,21 @@ from src.salesforce import Task
 
 
 class Outcome:
-    """判定を大きく分けたもの。結果のリストの「結果」列。"""
+    """判定を大きく分けたもの。結果の CSV の「結果」列と、ログの件数。"""
 
-    CREATED = "作った"
-    TO_CREATE = "まだ作っていない"
-    NOT_NEEDED = "作らなかった"  # 作る必要が無い・作らない決まり
-    FAILED = "作れなかった"  # 作りたいが作れない。人が確かめて直す
+    CREATED = "成功済み"  # 作った
+    REJECTED = "失敗"  # Salesforce に断られた。理由は Salesforce が返した文
+    UNKNOWN = "結果不明"  # 送ったが返事が無い。次の実行で連携キーから分かる
+    NOT_SENT = "未送信"  # 作る案件だが、送っていない（dry-run・途中で止まった）
+    NOT_JUDGED = "未判定"  # 判定の前に止まった
+    NOT_NEEDED = "作成不要"  # タスクがもうある・作らない決まり
+    NEEDS_CHECK = "要確認"  # 作りたいが作れない。人が確かめて直す
 
 
 class Status:
-    """案件ごとの判定。"""
+    """案件ごとの判定。結果の CSV の「理由」列の先頭に出る。"""
 
+    NOT_JUDGED = "判定の前に止まった"
     UNKNOWN_RECEIPT_KIND = "受付区分の番号が分からない"
     MATCHED_BY_KEY = "作成済み（連携キー）"
     KEY_WITHOUT_CONTACT = "要確認（連携キーのタスクにコンタクトが無い）"
@@ -33,26 +37,27 @@ class Status:
     TO_CREATE = "作成対象"
     CREATED = "作成した"
     REJECTED = "Salesforce に断られた"
-    INTERRUPTED = "途中で止まった（作れたか不明）"
+    UNKNOWN = "送ったが返事が無い（作れたか不明）"
 
 
-# 判定ごとの、リストの「結果」列。判定を足したら、ここにも足す
+# 判定ごとの、CSV の「結果」列。判定を足したら、ここにも足す
 OUTCOMES = {
-    Status.UNKNOWN_RECEIPT_KIND: Outcome.FAILED,
+    Status.NOT_JUDGED: Outcome.NOT_JUDGED,
+    Status.UNKNOWN_RECEIPT_KIND: Outcome.NEEDS_CHECK,
     Status.MATCHED_BY_KEY: Outcome.NOT_NEEDED,
-    Status.KEY_WITHOUT_CONTACT: Outcome.FAILED,
+    Status.KEY_WITHOUT_CONTACT: Outcome.NEEDS_CHECK,
     Status.MATCHED_BY_CUSTOMER: Outcome.NOT_NEEDED,
-    Status.UNCLEAR_SUBJECT: Outcome.FAILED,
+    Status.UNCLEAR_SUBJECT: Outcome.NEEDS_CHECK,
     Status.DISABLED: Outcome.NOT_NEEDED,
     Status.EXCLUDED: Outcome.NOT_NEEDED,
-    Status.NO_CONTACT: Outcome.FAILED,
-    Status.MANY_CONTACTS: Outcome.FAILED,
-    Status.NO_MASTER: Outcome.FAILED,
+    Status.NO_CONTACT: Outcome.NEEDS_CHECK,
+    Status.MANY_CONTACTS: Outcome.NEEDS_CHECK,
+    Status.NO_MASTER: Outcome.NEEDS_CHECK,
     Status.SAME_KEY: Outcome.NOT_NEEDED,
-    Status.TO_CREATE: Outcome.TO_CREATE,
+    Status.TO_CREATE: Outcome.NOT_SENT,
     Status.CREATED: Outcome.CREATED,
-    Status.REJECTED: Outcome.FAILED,
-    Status.INTERRUPTED: Outcome.FAILED,
+    Status.REJECTED: Outcome.REJECTED,
+    Status.UNKNOWN: Outcome.UNKNOWN,
 }
 
 
@@ -68,7 +73,7 @@ class Decision(NamedTuple):
 def exclusion_reason(job: Job) -> str:
     """Python 側の条件で対象外にする理由を返す。対象なら空文字。
 
-    TODO: 条件があれば社内で書く。今は全部を対象にする。返した文が、そのままリストの「理由」に出る。
+    TODO: 条件があれば社内で書く。今は全部を対象にする。返した文が、そのまま CSV の「理由」に出る。
     """
     return ""
 

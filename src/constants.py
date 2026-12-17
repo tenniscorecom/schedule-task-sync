@@ -15,14 +15,14 @@ from comken.toolbox.salesforce.sites import Solution
 
 # ━━ 1. 動かし方 ━━
 
-# True の間はタスクを作らず、ログと結果のリストに出すだけ。リストを確かめてから False にする
+# True の間はタスクを作らず、ログと結果の CSV に出すだけ。CSV を確かめてから False にする
 IS_DRY_RUN = True
 # 接続する組織。本番の組織で動かすとき SALESFORCE_SANDBOX を False にする
 SALESFORCE_SITE = Solution
 SALESFORCE_SANDBOX = True
 # 案件とマスタが入っている Access。書き方の例: Path(r"C:\作業\受付.accdb")
 ACCESS_PATH: Path = project_dir() / "受付.accdb"
-# 結果のリスト（Excel）を書くフォルダ（無ければ作る）
+# 結果の CSV を書くフォルダ（無ければ作る）
 OUTPUT_FOLDER: Path = project_dir() / "output"
 
 # ━━ 2. 工事の種類と連携キー ━━
@@ -33,7 +33,7 @@ RECEIPT_KIND_DIGITS = {"回線新規契約": "0"}
 # 12 桁目（3 は STB。このツールでは作らない）
 LINE_WORK = "1"
 TV_WORK = "2"
-# 結果のリストとログに出す名前
+# 結果の CSV の「カテゴリー」列に出す名前
 WORK_TYPE_NAMES = {LINE_WORK: "回線工事", TV_WORK: "光テレビ"}
 # 回線工事は必ず要る。「光テレビ要否」がこの値のときだけ、光テレビも要る
 TV_NEEDED = "要"

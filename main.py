@@ -1,7 +1,7 @@
 """schedule-task-sync のエントリポイント。
 
-既定は dry-run（Salesforce にタスクを作らず、判定をログと結果のリストに出すだけ）。
-リストの「まだ作っていない」を確かめてから、``src/constants.py`` の ``IS_DRY_RUN`` を False にする。
+既定は dry-run（Salesforce にタスクを作らず、判定をログと結果の CSV に出すだけ）。
+CSV の結果「未送信」の案件を確かめてから、``src/constants.py`` の ``IS_DRY_RUN`` を False にする。
 """
 
 import logging

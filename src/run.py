@@ -1,15 +1,16 @@
 """案件に日程調整依頼タスク（タスク2）が無ければ作る。全体の流れ。
 
-1. Access から案件とマスタを読む（光テレビも要る行は、回線工事と光テレビの 2 件になる）
+1. Access から案件とマスタを読み、全部の案件を「未判定」として結果に並べる
+   （光テレビも要る行は、回線工事と光テレビの 2 件になる）
 2. 案件 200 件ずつ、そのタスクとコンタクトを Salesforce から取り、案件ごとに判定する
-3. 作る案件は、マスタから本文・作業会社・所有者を組み立て、まとめて作る
-4. 判定をログに出し、全部の案件の結果を Excel のリストに書く
+3. 作る案件は、マスタから本文・作業会社・所有者を組み立て、200 件ずつ作る
+4. 結果ごとの件数をログに出し、全部の案件の結果を CSV に書く（途中で止まっても書く）
 """
 
 import logging
 from collections import Counter
 
-from comken.exceptions import SalesforceError, SalesforceInsertError
+from comken.exceptions import SalesforceError, SalesforceInsertError, SalesforceRequestError
 from comken.runtime import is_dry_run
 from comken.toolbox.access import AccessDatabase
 from comken.toolbox.salesforce.client import SalesforceBase
@@ -33,8 +34,19 @@ logger = logging.getLogger(__name__)
 # 1 回に Salesforce へ聞く案件の数。1 つの受付番号が 2 件になることがある。
 # SOQL は URL に載るので、長くしすぎると Salesforce に断られる
 CHUNK_SIZE = 200
-# 1 回に作るタスクの数。途中で通信が切れても、前の回までに作れた分は結果に残る
+# 1 回に作るタスクの数（Salesforce が 1 回で受け付ける上限）。
+# 返事が来ずに作れたか分からなくなるのは、この 1 回分だけで済む
 CREATE_SIZE = 200
+# ログに件数を出す順
+OUTCOME_ORDER = [
+    Outcome.CREATED,
+    Outcome.REJECTED,
+    Outcome.UNKNOWN,
+    Outcome.NOT_SENT,
+    Outcome.NOT_JUDGED,
+    Outcome.NOT_NEEDED,
+    Outcome.NEEDS_CHECK,
+]
 
 
 def run() -> list[Judgement]:
@@ -45,28 +57,34 @@ def run() -> list[Judgement]:
         # ODBC で Oracle から直接読むようにするときは、ここで案件の表を取る
         jobs = to_jobs(access.read_table(RECEIPT_QUERY), masters)
 
-    # ── 2. Salesforce の今のタスクと突き合わせ、案件ごとにどうするかを決める ──
-    result: list[Judgement] = []
-    with SALESFORCE_SITE(sandbox=SALESFORCE_SANDBOX) as salesforce:
-        for start in range(0, len(jobs), CHUNK_SIZE):
-            # 案件を 200 件ずつに区切り、その分のタスクとコンタクトをまとめて取る
-            chunk = jobs[start : start + CHUNK_SIZE]
-            customer_ids = [job.customer_id for job in chunk]
-            tasks = find_tasks(salesforce, [job.receipt_no for job in chunk], customer_ids)
-            contacts = find_contacts(salesforce, customer_ids)
-            # 取ったタスクとコンタクトを使って、1 件ずつ判定する
-            result += [judge(job, tasks, contacts, masters) for job in chunk]
-        # 同じタスクを 2 つ作らないよう、連携キーが同じ案件を 1 件にしぼる
-        mark_same_keys(result)
-        # ── 3. 「作成対象」になった案件のタスクを作る ──
-        try:
+    # 全部の案件を「未判定」で先に並べておく。どこで止まっても、全部の案件が CSV に残る
+    result = [Judgement(job, Status.NOT_JUDGED) for job in jobs]
+    try:
+        with SALESFORCE_SITE(sandbox=SALESFORCE_SANDBOX) as salesforce:
+            # ── 2. Salesforce の今のタスクと突き合わせ、案件ごとにどうするかを決める ──
+            judge_all(salesforce, result, masters)
+            # 同じタスクを 2 つ作らないよう、連携キーが同じ案件を 1 件にしぼる
+            mark_same_keys(result)
+            # ── 3. 「作成対象」になった案件のタスクを作る ──
             create_tasks(salesforce, result)
-        finally:
-            # 途中で止まっても、そこまでに作ったタスクを後から追えるようにする
-            # ── 4. 結果をログと Excel のリストに出す ──
-            log_result(result)
-            write_result_list(result, OUTPUT_FOLDER)
+    except BaseException:
+        # 途中で止まった（Ctrl+C も含む）。そこまでの結果を残してから、元のエラーで止まる
+        _report_on_error(result)
+        raise
+    # ── 4. 結果をログと CSV に出す ──
+    report(result)
     return result
+
+
+def judge_all(salesforce: SalesforceBase, result: list[Judgement], masters: Masters) -> None:
+    """200 件ずつ、タスクとコンタクトを取って判定し、結果の「未判定」を置き換える。"""
+    for start in range(0, len(result), CHUNK_SIZE):
+        chunk = [row.job for row in result[start : start + CHUNK_SIZE]]
+        customer_ids = [job.customer_id for job in chunk]
+        tasks = find_tasks(salesforce, [job.receipt_no for job in chunk], customer_ids)
+        contacts = find_contacts(salesforce, customer_ids)
+        # 取ったタスクとコンタクトを使って、1 件ずつ判定する
+        result[start : start + CHUNK_SIZE] = [judge(job, tasks, contacts, masters) for job in chunk]
 
 
 def judge(
@@ -100,36 +118,35 @@ def mark_same_keys(result: list[Judgement]) -> None:
 
 
 def create_tasks(salesforce: SalesforceBase, result: list[Judgement]) -> None:
-    """「作成対象」のタスクをまとめて作り、判定と作ったタスクの Id を書き込む。
+    """「作成対象」のタスクを 200 件ずつ作り、判定と作ったタスクの Id を書き込む。
 
-    一部が断られても残りは作られるので、断られた案件だけ判定と理由を書く。
-    作るタスクには連携キーを入れるので、作り終えたタスクは次の実行で「作成済み（連携キー）」になり、
-    そのままやり直せる。
+    作るタスクには連携キーを入れるので、作れたタスクは次の実行で「作成済み（連携キー）」になる。
+    そのため、作れたか分からない案件もこの実行では送り直さず、次の実行で確かめる。
     """
     if is_dry_run():
-        return  # 作らない。判定は「作成対象」のままリストに出る
+        return  # 作らない。判定は「作成対象」（結果は未送信）のまま CSV に出る
 
-    # 「作成対象」の案件だけを、200 件ずつ Salesforce に送る
     targets = [row for row in result if row.status == Status.TO_CREATE]
     for start in range(0, len(targets), CREATE_SIZE):
         _create_chunk(salesforce, targets[start : start + CREATE_SIZE])
 
 
 def _create_chunk(salesforce: SalesforceBase, targets: list[Judgement]) -> None:
-    failures: dict[int, str] = {}  # 断られた行の位置 → 理由
+    failures: dict[int, str] = {}  # 断られた行の位置 → Salesforce が返した理由
     try:
         # 成功すると、送った順に、作ったタスクの Id が返る
         task_ids = salesforce.insert_many(TASK_OBJECT, [row.record for row in targets])
     except SalesforceInsertError as error:
-        # 一部だけ断られた。作れた分の Id と、断られた分の理由を受け取る
-        logger.error("%s", error)
+        # 一部だけ断られた。作れた分の Id と、断られた分の理由を受け取って次の 200 件へ進む
         task_ids = error.record_ids
         failures = dict(error.failures)
     except SalesforceError as error:
-        # 返事が来る前に切れると、Salesforce 側では作れていることがある
-        for row in targets:
-            row.status = Status.INTERRUPTED
-            row.reason = str(error)
+        # 4xx は要求ごと断られている（作られていない）。同じ理由で次も断られるので止まる
+        if isinstance(error, SalesforceRequestError) and error.status_code < 500:
+            _mark(targets, Status.REJECTED, error.detail)
+        else:
+            # 返事が来ない・5xx は、Salesforce 側では作れていることがある。送り直さずに止まる
+            _mark(targets, Status.UNKNOWN, str(error))
         raise
 
     # 案件ごとに、作れたか・断られたかを書き込む
@@ -142,22 +159,27 @@ def _create_chunk(salesforce: SalesforceBase, targets: list[Judgement]) -> None:
             row.task_id = task_ids[index]
 
 
-def log_result(result: list[Judgement]) -> None:
-    """作った・作る案件と作れなかった案件を 1 件ずつ、最後に判定ごとの件数をログに出す。"""
-    # 案件を 1 件ずつ出す。作る必要が無かった案件は数が多いので、件数だけにする
-    for row in result:
-        if row.outcome == Outcome.NOT_NEEDED:
-            continue
-        # 人が直す必要がある案件は、目立つように警告で出す
-        level = logging.WARNING if row.outcome == Outcome.FAILED else logging.INFO
-        logger.log(
-            level,
-            "%s: 受付番号 %s / お客様ID %s %s",
-            row.status,
-            row.job.label,
-            row.job.customer_id,
-            row.reason or row.task_id,
-        )
-    # 最後に、判定ごとの件数を出す
-    for (outcome, status), count in Counter((row.outcome, row.status) for row in result).items():
-        logger.info("[件数] %s: %s: %d 件", outcome, status, count)
+def _mark(targets: list[Judgement], status: str, reason: str) -> None:
+    for row in targets:
+        row.status = status
+        row.reason = reason
+
+
+def report(result: list[Judgement]) -> None:
+    """結果ごとの件数をログに出し、全部の案件の結果を CSV に書く。"""
+    counts = Counter(row.outcome for row in result)
+    for outcome in OUTCOME_ORDER:
+        # 人が見る必要がある結果は、1 件でもあれば警告で出す
+        needs_look = outcome in (Outcome.REJECTED, Outcome.UNKNOWN, Outcome.NEEDS_CHECK)
+        level = logging.WARNING if needs_look and counts[outcome] else logging.INFO
+        logger.log(level, "[件数] %s: %d 件", outcome, counts[outcome])
+    if path := write_result_list(result, OUTPUT_FOLDER):
+        logger.info("結果の CSV を書きました（理由は CSV を見る）: %s", path)
+
+
+def _report_on_error(result: list[Judgement]) -> None:
+    """止まったときの結果を出す。ここで失敗しても、止まった元のエラーを隠さない。"""
+    try:
+        report(result)
+    except Exception:
+        logger.exception("止まった時点の結果を CSV に書けませんでした（止まった原因は次のエラー）")

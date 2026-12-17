@@ -1,17 +1,18 @@
-"""run() 全体: 案件ごとの判定、タスクの作成、結果のリスト。
+"""run() 全体: 案件ごとの判定、タスクの作成、結果の CSV。
 
 Access と Salesforce は tests/fakes.py の偽物に差し替える。
 """
 
+import csv
 import datetime as dt
+import logging
 import re
 from pathlib import Path
 
 import pytest
 from comken import dry_run
 from comken.core.table import Table
-from comken.exceptions import SalesforceError
-from comken.toolbox.excel import Excel
+from comken.exceptions import SalesforceError, SalesforceRequestError
 
 import src.decide as decide_module
 import src.new_task as new_task_module
@@ -76,11 +77,10 @@ def _row(result: list[Judgement], receipt_no: str) -> Judgement:
     return next(row for row in result if row.job.receipt_no == receipt_no)
 
 
-def _read_list(folder: Path) -> list[dict[str, object]]:
-    (path,) = folder.glob("タスク作成結果_*.xlsx")
-    with Excel(path, read_only=True) as book:
-        assert book.list_sheets() == ["PY_タスク作成結果"]  # 空のシートが残らない
-        return book.read("PY_タスク作成結果").to_rows()
+def _read_list(folder: Path) -> list[dict[str, str]]:
+    (path,) = folder.glob("タスク作成結果_*.csv")
+    with path.open(encoding="utf-8-sig", newline="") as file:
+        return list(csv.DictReader(file))
 
 
 def _status(result: list[Judgement], receipt_no: str) -> str:
@@ -343,53 +343,121 @@ class TestResultList:
                 job("0123456789", "C1"),
                 job("0123456780", "C1"),
                 job("0123456781", "0003"),
-                job("0123456782", "C2", 光テレビ要否="要", 新旧区分コード="01"),
+                job("0123456782", "C2", 光テレビ要否="要"),
             ],
             salesforce,
         )
 
         rows = _read_list(tmp_path / "out")
-        assert [(row["結果"], row["判定"], row["タスクID"]) for row in rows] == [
-            (Outcome.NOT_NEEDED, Status.MATCHED_BY_KEY, "T1"),
-            (Outcome.FAILED, Status.REJECTED, ""),
-            (Outcome.FAILED, Status.NO_CONTACT, ""),
-            (Outcome.CREATED, Status.CREATED, "NEW1"),
-            (Outcome.CREATED, Status.CREATED, "NEW2"),
+        assert list(rows[0]) == ["お客様ID", "受付番号", "カテゴリー", "結果", "理由"]
+        assert [(row["受付番号"], row["カテゴリー"], row["結果"]) for row in rows] == [
+            ("0123456789", "回線工事", Outcome.NOT_NEEDED),
+            ("0123456780", "回線工事", Outcome.REJECTED),
+            ("0123456781", "回線工事", Outcome.NEEDS_CHECK),
+            ("0123456782", "回線工事", Outcome.CREATED),
+            ("0123456782", "光テレビ", Outcome.CREATED),
         ]
-        assert "FIELD_INTEGRITY_EXCEPTION" in str(rows[1]["理由"])
-        # 番号は文字のまま（先頭の 0 が消えない）
-        assert rows[2]["お客様ID"] == "0003"
-        assert rows[3]["新旧区分コード"] == "01"
-        assert rows[3]["受付番号"] == "0123456782"
-        assert rows[4]["工事"] == "光テレビ"
-        assert rows[4]["連携キー"] == "012345678202"
+        assert rows[0]["理由"] == f"{Status.MATCHED_BY_KEY}：タスク T1"
+        # 一部だけ断られたときは、Salesforce が返した理由を残す
+        assert rows[1]["理由"] == f"{Status.REJECTED}：FIELD_INTEGRITY_EXCEPTION: 作れません"
+        assert rows[2]["お客様ID"] == "0003"  # 先頭の 0 が消えない
+        assert rows[4]["理由"] == f"{Status.CREATED}：タスク NEW2"
 
     def test_dry_run_writes_list(self, setup, tmp_path) -> None:
-        """作る前に中身を確かめられるよう、dry-run でもリストは書く。"""
+        """作る前に中身を確かめられるよう、dry-run でも CSV は書く。"""
         with dry_run():
             setup([job("0123456789", "C1")], FakeSalesforce(tasks=[], contacts=[CON1]))
 
         (row,) = _read_list(tmp_path / "out")
-        assert (row["結果"], row["判定"]) == (Outcome.TO_CREATE, Status.TO_CREATE)
+        assert (row["結果"], row["理由"]) == (Outcome.NOT_SENT, Status.TO_CREATE)
 
-    def test_disconnected_while_creating_keeps_what_was_done(
+    def test_log_shows_counts_by_outcome(self, setup, caplog) -> None:
+        salesforce = FakeSalesforce(tasks=[task("T1", "012345678901", "C9")], contacts=[CON1])
+        with caplog.at_level(logging.INFO, logger=run_module.__name__):
+            setup([job("0123456789", "C1"), job("0123456780", "C1")], salesforce)
+
+        counts = [record.getMessage() for record in caplog.records if "[件数]" in record.message]
+        assert f"[件数] {Outcome.CREATED}: 1 件" in counts
+        assert f"[件数] {Outcome.NOT_NEEDED}: 1 件" in counts
+        assert f"[件数] {Outcome.UNKNOWN}: 0 件" in counts
+        # 案件 1 件ずつはログに出さない（CSV を見る）
+        assert not any("0123456789" in record.getMessage() for record in caplog.records)
+
+
+class TestStopped:
+    """途中で止まっても、全部の案件の結果を CSV に残す。"""
+
+    def _three_jobs(self, salesforce: FakeSalesforce) -> list[dict[str, object]]:
+        salesforce.contacts = [{"Id": f"CON{n}", "CustomerCode": f"C{n}"} for n in (1, 2, 3)]
+        return [job(f"012345678{n}", f"C{n}") for n in (1, 2, 3)]
+
+    def test_disconnected_while_creating_is_unknown_and_not_resent(
         self, setup, tmp_path, monkeypatch
     ) -> None:
         monkeypatch.setattr(run_module, "CREATE_SIZE", 1)
-        contacts = [{"Id": f"CON{n}", "CustomerCode": f"C{n}"} for n in (1, 2, 3)]
-        salesforce = FakeSalesforce(tasks=[], contacts=contacts)
+        salesforce = FakeSalesforce(tasks=[], contacts=[])
         salesforce.disconnected_contacts = {"CON2"}
 
-        with pytest.raises(SalesforceError):
-            setup([job(f"012345678{n}", f"C{n}") for n in (1, 2, 3)], salesforce)
+        with pytest.raises(SalesforceError, match="接続できません"):
+            setup(self._three_jobs(salesforce), salesforce)
 
         rows = _read_list(tmp_path / "out")
-        assert [row["判定"] for row in rows] == [
-            Status.CREATED,
-            Status.INTERRUPTED,
-            Status.TO_CREATE,
+        assert [row["結果"] for row in rows] == [
+            Outcome.CREATED,
+            Outcome.UNKNOWN,
+            Outcome.NOT_SENT,
         ]
-        assert "接続できません" in str(rows[1]["理由"])
+        assert "接続できません" in rows[1]["理由"]
+        # 作れたか分からない案件は、この実行では送り直さない
+        assert salesforce.sent == [["012345678101"], ["012345678201"]]
+
+    def test_whole_request_refused_keeps_salesforce_reason(
+        self, setup, tmp_path, monkeypatch
+    ) -> None:
+        """4xx は作られていないと分かるので、結果不明ではなく失敗にして理由を残す。"""
+        monkeypatch.setattr(run_module, "CREATE_SIZE", 1)
+        salesforce = FakeSalesforce(tasks=[], contacts=[])
+        salesforce.refused_contacts = {"CON2"}
+
+        with pytest.raises(SalesforceRequestError):
+            setup(self._three_jobs(salesforce), salesforce)
+
+        rows = _read_list(tmp_path / "out")
+        assert [row["結果"] for row in rows] == [
+            Outcome.CREATED,
+            Outcome.REJECTED,
+            Outcome.NOT_SENT,
+        ]
+        assert rows[1]["理由"] == f"{Status.REJECTED}：INVALID_FIELD: 項目"
+
+    def test_stopped_while_judging_lists_every_job(self, setup, tmp_path, monkeypatch) -> None:
+        monkeypatch.setattr(run_module, "CHUNK_SIZE", 1)
+        salesforce = FakeSalesforce(tasks=[], contacts=[])
+        salesforce.broken_customer_ids = {"C2"}
+
+        with pytest.raises(SalesforceError):
+            setup(self._three_jobs(salesforce), salesforce)
+
+        rows = _read_list(tmp_path / "out")
+        # 判定の前に止まったので、1 件目も作っていない（未送信）
+        assert [row["結果"] for row in rows] == [
+            Outcome.NOT_SENT,
+            Outcome.NOT_JUDGED,
+            Outcome.NOT_JUDGED,
+        ]
+        assert salesforce.sent == []
+
+    def test_failed_csv_does_not_hide_original_error(self, setup, monkeypatch, caplog) -> None:
+        def broken_write(*_: object) -> None:
+            raise PermissionError("CSV を開いている")
+
+        monkeypatch.setattr(run_module, "write_result_list", broken_write)
+        salesforce = FakeSalesforce(tasks=[], contacts=[])
+        salesforce.disconnected_contacts = {"CON1"}
+
+        with pytest.raises(SalesforceError, match="接続できません"):
+            setup(self._three_jobs(salesforce), salesforce)
+        assert "CSV に書けませんでした" in caplog.text
 
     def test_every_status_has_outcome(self) -> None:
         statuses = {value for name, value in vars(Status).items() if name.isupper()}

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from comken.core.table import Table
-from comken.exceptions import SalesforceError, SalesforceInsertError
+from comken.exceptions import SalesforceError, SalesforceInsertError, SalesforceRequestError
 from comken.runtime import is_dry_run
 
 from src.constants import (
@@ -48,6 +48,12 @@ class FakeSalesforce:
         self.rejected_contacts: set[str] = set()
         # このコンタクトに紐付けるタスクを送ると、通信が切れる
         self.disconnected_contacts: set[str] = set()
+        # このコンタクトに紐付けるタスクを送ると、要求ごと断られる（400）
+        self.refused_contacts: set[str] = set()
+        # このお客様ID のコンタクトを探すと、通信が切れる
+        self.broken_customer_ids: set[str] = set()
+        # insert_many に送ったタスクの連携キー（送るたびに 1 つの一覧）。送り直しを見つけるため
+        self.sent: list[list[str]] = []
 
     def __enter__(self) -> "FakeSalesforce":
         return self
@@ -61,6 +67,8 @@ class FakeSalesforce:
         values = set(re.findall(r"'([^']*)'", in_list.group(1))) if in_list else set()
         select = soql.split("FROM")[0]
         if "FROM Contact\n" in soql:
+            if values & self.broken_customer_ids:
+                raise SalesforceError("Salesforce に接続できませんでした")
             for contact in self.contacts:
                 if contact["CustomerCode"] in values:
                     yield {"Id": contact["Id"], CONTACT_CUSTOMER_CODE: contact["CustomerCode"]}
@@ -91,8 +99,12 @@ class FakeSalesforce:
         """本物と同じく、作れない行があっても残りを作り、最後に例外で知らせる。"""
         # dry-run 中に呼ばれたら、作らずに確かめるという約束が破れている
         assert not is_dry_run()
-        if any(data.get(TASK_CONTACT) in self.disconnected_contacts for data in records):
+        self.sent.append([data[TASK_KEY] for data in records])
+        contact_ids = {data.get(TASK_CONTACT) for data in records}
+        if contact_ids & self.disconnected_contacts:
             raise SalesforceError("Salesforce に接続できませんでした")
+        if contact_ids & self.refused_contacts:
+            raise SalesforceRequestError("POST", "/composite/sobjects", 400, "INVALID_FIELD: 項目")
         record_ids: list[str] = []
         failures: list[tuple[int, str]] = []
         for index, data in enumerate(records):
