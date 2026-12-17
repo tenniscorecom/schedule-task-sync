@@ -1,7 +1,7 @@
 """テスト用の偽の Access と Salesforce。
 
 偽の Salesforce は受け取った SOQL の IN / LIKE の値で絞って返すので、SOQL の組み立て
-（分割・引用符）も一緒に確かめられる。API 名は src/salesforce.py の定数から読む。
+（分割・引用符）も一緒に確かめられる。API 名は src/constants.py から読む。
 """
 
 import re
@@ -13,30 +13,28 @@ from comken.core.table import Table
 from comken.exceptions import SalesforceError, SalesforceInsertError
 from comken.runtime import is_dry_run
 
-from src.access import (
+from src.constants import (
+    CONTACT_CUSTOMER_CODE,
     ENABLED_MASTER,
     LEAD_DAYS_MASTER,
     OWNER_MASTER,
     RECEIPT_QUERY,
-    TEAM_MASTER,
-    WORK_COMPANY_MASTER,
-    Master,
-)
-from src.decide import SCHEDULE_SUBJECT as SUBJECT
-from src.salesforce import (
-    CONTACT_CUSTOMER_CODE,
     TASK_CONTACT,
     TASK_CUSTOMER_CODE,
     TASK_KEY,
     TASK_OBJECT,
     TASK_SUBJECT,
+    TEAM_MASTER,
+    WORK_COMPANY_MASTER,
+    Master,
 )
+from src.constants import SCHEDULE_SUBJECT as SUBJECT
 
 
 class FakeSalesforce:
     """``query_rows`` と ``insert_many`` だけを持つ偽の Salesforce。
 
-    API 名は src/run.py の定数から読むので、定数を実名に直してもテストはそのまま通る。
+    API 名は src/constants.py から読むので、定数を実名に直してもテストはそのまま通る。
     """
 
     def __init__(self, *, tasks: list[dict[str, str]], contacts: list[dict[str, str]]) -> None:

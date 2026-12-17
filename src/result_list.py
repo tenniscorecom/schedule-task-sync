@@ -15,6 +15,7 @@ from src.decide import OUTCOMES
 
 logger = logging.getLogger(__name__)
 
+# リストの列。並びは write_result_list の rows と同じにする
 COLUMNS = [
     "お客様ID",
     "新旧区分コード",
@@ -46,6 +47,7 @@ class Judgement:
 
 def write_result_list(result: list[Judgement], folder: Path) -> None:
     """全部の案件を書く。CSV だと Excel で開いたときに番号の先頭の 0 が消えるので、Excel にする。"""
+    # 案件 1 件を 1 行にする
     rows = [
         [
             row.job.customer_id,
@@ -60,8 +62,10 @@ def write_result_list(result: list[Judgement], folder: Path) -> None:
         ]
         for row in result
     ]
+    # 案件が 0 件なら、空のリストは作らない
     if not rows:
         return
+    # 前のリストを上書きしないよう、ファイル名に日時を入れる
     path = folder / f"タスク作成結果_{now():%Y%m%d_%H%M%S}.xlsx"
     table = Table(COLUMNS, [dict(zip(COLUMNS, row, strict=True)) for row in rows])
     # 作る前に中身を確かめるためのリストでもあるので、dry-run でもファイルは書く

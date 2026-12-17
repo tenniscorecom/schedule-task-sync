@@ -2,15 +2,9 @@
 
 from typing import NamedTuple
 
-from src.access import LINE_WORK, TV_WORK, Job, Masters
+from src.access import Job, Masters
+from src.constants import INVALID_KEYS, SCHEDULE_SUBJECT, SUBJECT_WORDS
 from src.salesforce import Task
-
-SCHEDULE_SUBJECT = "日程調整依頼"
-# 件名で「日程調整依頼」の後ろに書いてある、どちらの工事かの言葉
-SUBJECT_WORDS = {LINE_WORK: "回線", TV_WORK: "光テレビ"}
-
-# 連携が正しくできていないタスクに入っている連携キー。これらはお客様ID で突き合わせる
-INVALID_KEYS = frozenset({"", "9" * 12, "9" * 10, "01"})
 
 
 class Outcome:
@@ -42,6 +36,7 @@ class Status:
     INTERRUPTED = "途中で止まった（作れたか不明）"
 
 
+# 判定ごとの、リストの「結果」列。判定を足したら、ここにも足す
 OUTCOMES = {
     Status.UNKNOWN_RECEIPT_KIND: Outcome.FAILED,
     Status.MATCHED_BY_KEY: Outcome.NOT_NEEDED,
@@ -86,30 +81,35 @@ def decide(
     タスクがもうあるかを、有効・無効などの条件より先に調べる。逆にすると「もうあるから
     作らなかった」と「条件で外したから作らなかった」を見分けられない。
     """
+    # ── 1. 連携キーを作れない案件 ──
+    # 受付区分の文言が登録されていないと、11 桁目を決められない
     if not job.link_key:
         return Decision(Status.UNKNOWN_RECEIPT_KIND, f"受付区分が「{job.receipt_kind or '空欄'}」")
 
+    # ── 2・3. タスクがもうある案件 ──
     if found := _find_existing(job, tasks):
         return found
 
-    # タスクは無いが、作らない決まりの案件
+    # ── 4・5. タスクは無いが、作らない決まりの案件 ──
     if job.contractor in masters.disabled_contractors:
         return Decision(Status.DISABLED, f"工事委託会社「{job.contractor}」が無効")
     if reason := exclusion_reason(job):
         return Decision(Status.EXCLUDED, reason)
 
-    # お客様ID のコンタクトが 1 件だけなら、そのコンタクトに紐付けて作る
+    # ── 6・7. 紐付けるコンタクトを決められない案件 ──
     contact_ids = contacts.get(job.customer_id, [])
     if not contact_ids:
         return Decision(Status.NO_CONTACT, "" if job.customer_id else "お客様ID が空")
     if len(contact_ids) > 1:
         # どのコンタクトが申し込み顧客か決められないので、人に確かめてもらう
         return Decision(Status.MANY_CONTACTS, f"{len(contact_ids)} 件")
+    # ── ここまで残った案件は作る。見つかった 1 件のコンタクトに紐付ける ──
     return Decision(Status.TO_CREATE, contact_id=contact_ids[0])
 
 
 def _find_existing(job: Job, tasks: list[Task]) -> Decision | None:
     """案件のタスクがもうあれば、その判定を返す。"""
+    # 取ってきたタスクのうち、件名に「日程調整依頼」があるものだけを見る
     schedule_tasks = [task for task in tasks if SCHEDULE_SUBJECT in task.subject]
 
     # 1. 連携キー（受付番号 + 受付区分 + 工事）が同じタスクがある
@@ -129,11 +129,14 @@ def _find_existing(job: Job, tasks: list[Task]) -> Decision | None:
         for task in schedule_tasks
         if job.customer_id and task.key in INVALID_KEYS and task.customer_id == job.customer_id
     ]
+    # 件名の言葉が同じ工事なら、この案件のタスクとみなす
     for task in customer_tasks:
         if SUBJECT_WORDS[job.work_type] in task.subject:
             return Decision(Status.MATCHED_BY_CUSTOMER, task_id=task.task_id)
+    # 件名に「回線」も「光テレビ」も無いタスク
     for task in customer_tasks:
         if not any(word in task.subject for word in SUBJECT_WORDS.values()):
             # この案件のタスクかもしれないので、作らずに人に確かめてもらう
             return Decision(Status.UNCLEAR_SUBJECT, f"件名「{task.subject}」", task.task_id)
+    # この案件のタスクは見つからなかった
     return None

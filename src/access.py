@@ -2,7 +2,7 @@
 
 案件は Oracle へのパススルークエリで読む（Python から Oracle へ直接つなげないため、
 Access を経由する）。
-マスタは Access の中のテーブル。どちらも名前は仮なので、社内で直す。
+マスタは Access の中のテーブル。クエリ名・テーブル名・列名は ``src/constants.py`` にある。
 
 案件の行を ``Job`` に整えるのは ``to_jobs``（読み先を知らない）。いずれ ODBC（pyodbc）で
 Oracle から直接読むようにしても、``run.py`` で表を取る 1 行を変えるだけで済む。
@@ -10,53 +10,36 @@ Oracle から直接読むようにしても、``run.py`` で表を取る 1 行�
 
 import logging
 from dataclasses import dataclass
-from typing import NamedTuple
 
 from comken.core.table import Table
 from comken.core.text import normalize
 from comken.toolbox.access import AccessDatabase
 
+from src.constants import (
+    COL_CONTRACTOR,
+    COL_CUSTOMER_ID,
+    COL_OLD_NEW,
+    COL_RECEIPT_KIND,
+    COL_RECEIPT_NO,
+    COL_ROUTE,
+    COL_TEAM,
+    COL_TV_NEED,
+    COL_WORK_COMPANY,
+    ENABLED_MASTER,
+    ENABLED_VALUES,
+    LEAD_DAYS_MASTER,
+    LINE_WORK,
+    OWNER_MASTER,
+    RECEIPT_KIND_DIGITS,
+    TEAM_MASTER,
+    TV_NEEDED,
+    TV_WORK,
+    WORK_COMPANY_MASTER,
+    WORK_TYPE_NAMES,
+    Master,
+)
+
 logger = logging.getLogger(__name__)
-
-# ── 案件（パススルークエリ）── TODO: 実際のクエリ名・列名に直す
-RECEIPT_QUERY = "Q_受付"
-COL_RECEIPT_NO = "受付番号"
-COL_CUSTOMER_ID = "お客様ID"
-COL_CONTRACTOR = "工事委託会社"
-COL_WORK_COMPANY = "作業会社"
-COL_TEAM = "施工班"
-COL_ROUTE = "ルート局"
-COL_OLD_NEW = "新旧区分コード"
-COL_RECEIPT_KIND = "受付区分"
-COL_TV_NEED = "光テレビ要否"
-
-# 連携キーの 11 桁目。受付区分の文言 → 番号。文言が増えたらここに足す
-# TODO: 実際の文言に直す
-RECEIPT_KIND_DIGITS = {"回線新規契約": "0"}
-# 連携キーの 12 桁目（3 は STB。このツールでは作らない）
-LINE_WORK = "1"
-TV_WORK = "2"
-WORK_TYPE_NAMES = {LINE_WORK: "回線工事", TV_WORK: "光テレビ"}
-# 回線工事は必ず要る。光テレビ要否がこの値のときだけ、光テレビも要る（ふつうは「否」か空欄）
-TV_NEEDED = "要"
-
-
-class Master(NamedTuple):
-    """Access のマスタ 1 つ。``key`` 列の値から ``value`` 列の値を引く。"""
-
-    table: str
-    key: str
-    value: str
-
-
-# ── マスタ ── TODO: 実際のテーブル名・列名に直す
-LEAD_DAYS_MASTER = Master("m_工事委託会社", "工事委託会社", "日数")
-WORK_COMPANY_MASTER = Master("m_作業会社", "作業会社", "SalesforceID")
-ENABLED_MASTER = Master("m_工事委託会社", "工事委託会社", "有効")
-OWNER_MASTER = Master("m_所有者", "施工班", "SalesforceID")
-TEAM_MASTER = Master("m_ルート局", "ルート局", "施工班")
-# 「有効」列がこのどれかなら有効（Access の Yes/No 型は True か -1 で読める）。空欄は無効
-ENABLED_VALUES = frozenset({"True", "-1", "1", "有効"})
 
 
 @dataclass(frozen=True)
@@ -111,6 +94,7 @@ def receipt_kind_digit(receipt_kind: str) -> str:
 def read_masters(access: AccessDatabase) -> Masters:
     """Access のマスタを読む。"""
 
+    # マスタの表を「キー → 値」の辞書にする（例: 作業会社の名前 → Salesforce の ID）
     def lookup(master: Master) -> dict[str, object]:
         return access.read_table(master.table).lookup(master.key, master.value)
 
@@ -119,6 +103,7 @@ def read_masters(access: AccessDatabase) -> Masters:
         work_company_ids={key: str(value) for key, value in lookup(WORK_COMPANY_MASTER).items()},
         owner_ids={key: str(value) for key, value in lookup(OWNER_MASTER).items()},
         team_by_route={key: normalize(value) for key, value in lookup(TEAM_MASTER).items()},
+        # 「有効」と読める値以外は、空欄も含めて全部無効とみなす
         disabled_contractors=frozenset(
             key
             for key, value in lookup(ENABLED_MASTER).items()
@@ -149,11 +134,15 @@ def to_jobs(table: Table, masters: Masters) -> list[Job]:
         COL_TV_NEED,
     )
 
+    # 同じ案件をまとめるための入れ物。キーは「同じ案件か」を見分ける項目
     jobs: dict[tuple[str, ...], Job] = {}
     for row in table:
+        # 施工班が空なら、ルート局のマスタから補う
         team = normalize(row[COL_TEAM]) or masters.team_by_route.get(normalize(row[COL_ROUTE]), "")
+        # 「要」のときだけ、光テレビの案件も作る
         needs_tv = normalize(row[COL_TV_NEED]) == TV_NEEDED
         for work_type in (LINE_WORK, TV_WORK) if needs_tv else (LINE_WORK,):
+            # normalize で、全角・前後の空白・数値を同じ書き方にそろえる
             job = Job(
                 receipt_no=normalize(row[COL_RECEIPT_NO]),
                 receipt_kind=normalize(row[COL_RECEIPT_KIND]),

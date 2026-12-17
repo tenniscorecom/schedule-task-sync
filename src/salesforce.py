@@ -1,7 +1,4 @@
-"""Salesforce のタスク2・コンタクトを取る。API 名はここにだけ書く。
-
-API 名は全部仮。ここだけ直せば、SOQL も作るレコードも変わる。
-"""
+"""Salesforce のタスク2・コンタクトを取る。API 名は ``src/constants.py`` にある。"""
 
 import re
 from collections.abc import Iterable
@@ -10,17 +7,14 @@ from dataclasses import dataclass
 from comken.core.text import normalize
 from comken.toolbox.salesforce.client import SalesforceBase
 
-# ── API 名 ── TODO: 実際の名前に直す
-TASK_OBJECT = "Task2__c"
-TASK_SUBJECT = "Subject__c"
-TASK_KEY = "LinkKey__c"  # 連携キー（受付番号 10 桁 + 受付区分 + 工事）
-TASK_CONTACT = "Contact__c"
-TASK_BODY = "Body__c"
-TASK_WORK_COMPANY = "WorkCompany__c"
-TASK_OWNER = "OwnerId"
-CONTACT_CUSTOMER_CODE = "CustomerCode__c"
-# タスクから紐付いたコンタクトのカスタマーコードをたどる名前（参照項目の __c を __r にする）
-TASK_CUSTOMER_CODE = f"{TASK_CONTACT.removesuffix('__c')}__r.{CONTACT_CUSTOMER_CODE}"
+from src.constants import (
+    CONTACT_CUSTOMER_CODE,
+    TASK_CONTACT,
+    TASK_CUSTOMER_CODE,
+    TASK_KEY,
+    TASK_OBJECT,
+    TASK_SUBJECT,
+)
 
 
 @dataclass(frozen=True)
@@ -44,10 +38,13 @@ def find_tasks(
     numbers = dict.fromkeys(no for no in receipt_nos if re.fullmatch(r"\d{10}", no))
     conditions = [f"{TASK_KEY} LIKE '{no}%'" for no in numbers]
     customer_ids = [customer_id for customer_id in customer_ids if customer_id]
+    # 連携キーが使えないタスクのために、お客様ID でも探す
     if customer_ids:
         conditions.append(f"{TASK_CUSTOMER_CODE} IN ({soql_list(customer_ids)})")
+    # 調べる番号も お客様ID も無ければ、聞くまでもなく 0 件
     if not conditions:
         return []
+    # 条件のどれか 1 つに当てはまるタスクを、1 回でまとめて取る
     rows = salesforce.query_rows(f"""
 SELECT Id, {TASK_KEY}, {TASK_SUBJECT}, {TASK_CONTACT}, {TASK_CUSTOMER_CODE}
 FROM {TASK_OBJECT}
@@ -70,6 +67,7 @@ def find_contacts(salesforce: SalesforceBase, customer_ids: Iterable[str]) -> di
     customer_ids = [customer_id for customer_id in customer_ids if customer_id]
     if not customer_ids:
         return {}
+    # お客様ID → コンタクトの Id の一覧。2 件以上あるお客様も見分けられるよう、一覧で持つ
     contacts: dict[str, list[str]] = {}
     for row in salesforce.query_rows(f"""
 SELECT Id, {CONTACT_CUSTOMER_CODE}
@@ -82,5 +80,6 @@ WHERE {CONTACT_CUSTOMER_CODE} IN ({soql_list(customer_ids)})
 
 def soql_list(values: list[str]) -> str:
     """値を SOQL の IN に並べる形（'A', 'B'）にする（\\ と ' はエスケープする）。"""
+    # dict.fromkeys で、順番を保ったまま重複を除く
     escaped = (value.replace("\\", "\\\\").replace("'", "\\'") for value in dict.fromkeys(values))
     return ", ".join(f"'{value}'" for value in escaped)

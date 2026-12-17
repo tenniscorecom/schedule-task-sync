@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 import pytest
-from comken import Config, dry_run
+from comken import dry_run
 from comken.core.table import Table
 from comken.exceptions import SalesforceError
 from comken.toolbox.excel import Excel
@@ -16,18 +16,13 @@ from comken.toolbox.excel import Excel
 import src.decide as decide_module
 import src.new_task as new_task_module
 import src.run as run_module
-from src.access import (
+from src.constants import (
     COL_OLD_NEW,
     COL_RECEIPT_KIND,
     COL_TV_NEED,
     LEAD_DAYS_MASTER,
     OWNER_MASTER,
     RECEIPT_QUERY,
-)
-from src.decide import OUTCOMES, Outcome, Status
-from src.result_list import Judgement
-from src.run import run
-from src.salesforce import (
     TASK_BODY,
     TASK_CONTACT,
     TASK_KEY,
@@ -36,6 +31,9 @@ from src.salesforce import (
     TASK_SUBJECT,
     TASK_WORK_COMPANY,
 )
+from src.decide import OUTCOMES, Outcome, Status
+from src.result_list import Judgement
+from src.run import run
 from tests.fakes import FakeAccess, FakeSalesforce, contractor_master, task
 
 CON1 = {"Id": "CON1", "CustomerCode": "C1"}
@@ -60,13 +58,8 @@ def job(
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
-    """config・Access・Salesforce を差し替え、run() を呼んで判定を返す関数を渡す。"""
-    config_path = tmp_path / "config.ini"
-    config_path.write_text(
-        f"[FILES]\nACCESS_PATH = {tmp_path / 'a.accdb'}\nOUTPUT_FOLDER = {tmp_path / 'out'}\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(run_module, "config", Config(config_path))
+    """出力先・Access・Salesforce を差し替え、run() を呼んで判定を返す関数を渡す。"""
+    monkeypatch.setattr(run_module, "OUTPUT_FOLDER", tmp_path / "out")
     monkeypatch.setattr(run_module, "AccessDatabase", FakeAccess)
     monkeypatch.setattr(new_task_module, "today", lambda: dt.date(2027, 1, 1))
     FakeAccess.reset(Table([], []))
@@ -418,14 +411,14 @@ class TestQueries:
         assert any("'C\\'1'" in soql for soql in salesforce.soqls)
 
 
-def test_api_names_are_written_only_in_salesforce_module() -> None:
-    """API 名を直すのは src/salesforce.py の定数だけでよい（ほかのファイルに書いていない）。"""
+def test_api_names_are_written_only_in_constants() -> None:
+    """API 名を直すのは src/constants.py だけでよい（ほかのファイルに書いていない）。"""
     src = Path(run_module.__file__).parent
     names = set(
-        re.findall(r'"(\w+__c|OwnerId)"', (src / "salesforce.py").read_text(encoding="utf-8"))
+        re.findall(r'"(\w+__c|OwnerId)"', (src / "constants.py").read_text(encoding="utf-8"))
     )
     assert names
     for path in src.glob("*.py"):
-        if path.name != "salesforce.py":
+        if path.name != "constants.py":
             text = path.read_text(encoding="utf-8")
             assert not [name for name in names if name in text], path.name

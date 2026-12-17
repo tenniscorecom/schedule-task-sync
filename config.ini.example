@@ -1,7 +1,0 @@
-; config.ini.example をコピーして config.ini を作り、パスを書き換える。
-; パスは config.ini からの相対パスか、絶対パスで書く。
-[FILES]
-; 案件を読む Access ファイル（Oracle へのパススルークエリが入っているもの）
-ACCESS_PATH = ./受付.accdb
-; 結果のリスト（Excel）を書くフォルダ（無ければ作る）
-OUTPUT_FOLDER = ./output

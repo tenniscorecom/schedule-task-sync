@@ -8,8 +8,8 @@ from comken.core.table import Table
 from comken.exceptions import TableColumnNotFoundError, TableDuplicateKeyError
 from comken.toolbox.access import AccessDatabase
 
-import src.access as access_module
-from src.access import ENABLED_MASTER, TEAM_MASTER, Job, read_masters, to_jobs
+from src.access import Job, read_masters, to_jobs
+from src.constants import ENABLED_MASTER, RECEIPT_KIND_DIGITS, TEAM_MASTER
 from tests.fakes import FakeAccess, contractor_master
 
 
@@ -81,7 +81,7 @@ def test_tv_job_is_made_only_when_needed(value, works) -> None:
 
 
 def test_eleventh_digit_follows_receipt_kind(monkeypatch) -> None:
-    monkeypatch.setitem(access_module.RECEIPT_KIND_DIGITS, "別の区分", "1")
+    monkeypatch.setitem(RECEIPT_KIND_DIGITS, "別の区分", "1")
     new_line, other, unknown = _jobs(
         [_row(), _row(受付区分="別の区分"), _row(受付区分="知らない区分")]
     )

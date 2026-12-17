@@ -18,9 +18,10 @@
 
 | ファイル | 中身 |
 |---|---|
+| **`src/constants.py`** | **社内に合わせて直すところ。名前・文面・場所は全部ここ** |
 | `src/run.py` | 上の流れとログ |
-| `src/access.py` | 案件とマスタを読む（クエリ名・テーブル名・列名） |
-| `src/salesforce.py` | タスクとコンタクトを取る（API 名） |
+| `src/access.py` | 案件とマスタを読む |
+| `src/salesforce.py` | タスクとコンタクトを取る |
 | `src/decide.py` | 案件 1 件の判定 |
 | `src/new_task.py` | 作るタスクの中身（本文・作業会社・所有者） |
 | `src/result_list.py` | 結果のリスト（Excel） |
@@ -48,8 +49,8 @@ CSV だと Excel で開いたときに番号の先頭の 0 が消えるので、
 
 | 桁 | 決め方 | 直す場所 |
 |---|---|---|
-| 11 桁目 | クエリの「受付区分」の文言から決める。`回線新規契約` → `0` | `src/access.py` の `RECEIPT_KIND_DIGITS` に文言と番号を足す |
-| 12 桁目 | `1` 回線工事、`2` 光テレビ（`3` は STB。作らない） | `src/access.py` の `WORK_TYPE_NAMES` |
+| 11 桁目 | クエリの「受付区分」の文言から決める。`回線新規契約` → `0` | `src/constants.py` の `RECEIPT_KIND_DIGITS` に文言と番号を足す |
+| 12 桁目 | `1` 回線工事、`2` 光テレビ（`3` は STB。作らない） | `src/constants.py` の `LINE_WORK`・`TV_WORK` |
 
 回線工事のタスクは必ず要る。光テレビのタスクは、クエリの「光テレビ要否」が「要」のときだけ要る（ふつうは「否」か空欄で、回線工事だけ）。
 
@@ -96,20 +97,26 @@ CSV だと Excel で開いたときに番号の先頭の 0 が消えるので、
 連携キーが正しく入っているタスクは別の案件のものなので、3 の判定では数えません。
 「作らなかった」以外は、ログにも 1 件ずつ出します。
 
-## 設定
+## 直すところ
 
-`config.ini.example` をコピーして `config.ini` を作ります。
+**名前・文面・場所は、全部 `src/constants.py` にあります。** `config.ini` はありません。
 
-- `[FILES] ACCESS_PATH`: 案件とマスタがある Access ファイル
-- `[FILES] OUTPUT_FOLDER`: 結果のリストを書くフォルダ
+| 直したいもの | `src/constants.py` の場所 |
+|---|---|
+| dry-run を外す・接続先・Access の場所・リストの出力先 | 1. 動かし方 |
+| 受付区分の文言と番号・光テレビが要るときの値 | 2. 工事の種類と連携キー |
+| 件名から「回線」「光テレビ」を見分ける言葉 | 3. 今あるタスクの見分け方 |
+| 作るタスクの件名・本文 | 4. 作るタスクの中身 |
+| Salesforce の API 名 | 5. Salesforce の API 名 |
+| クエリ名・列名 | 6. Access のパススルークエリ |
+| マスタのテーブル名・列名・「有効」とみなす値 | 7. Access のマスタ |
 
-### 社内で直すところ（今は仮の名前）
+ほかのファイルを直すのは、次の 2 つのときだけです。
 
-- `src/access.py` の先頭: パススルークエリ名・列名・受付区分の文言と番号（`RECEIPT_KIND_DIGITS`）・光テレビ要否の「要」にあたる値（`TV_NEEDED`）・マスタのテーブル名と列名（「有効」の列と、有効とみなす値 `ENABLED_VALUES` を含む）
-- `src/salesforce.py` の先頭: Salesforce の API 名。ここだけ直せば SOQL も作るレコードも変わる
-- `src/decide.py` の `exclusion_reason`: Python 側で対象外にする条件（あれば）。返した文がリストの「理由」に出る
-- `src/new_task.py` の `task_subject`・`appointment_note`: 件名と本文の文面
-- `src/run.py` の先頭: 接続先（`SALESFORCE_SITE`）とサンドボックスか（`SALESFORCE_SANDBOX`、既定は `True`）
+- タスクに入れる項目を増やす: `src/new_task.py` の `build_task` に 1 行足す
+- 「この案件は対象外」という条件を足す: `src/decide.py` の `exclusion_reason`。返した文がリストの「理由」に出る
+
+新しい版のファイルに入れ替えるときは、自分の `src/constants.py` を先に控えておき、直した値を写します。
 
 ## 実行
 
@@ -118,7 +125,7 @@ CSV だと Excel で開いたときに番号の先頭の 0 が消えるので、
 ```
 
 **既定は dry-run です。** Salesforce にタスクを作らず、判定をログ（画面と `logs` フォルダ）と結果のリストに出すだけです。
-リストの「まだ作っていない」を確かめてから、`main.py` の `IS_DRY_RUN` を `False` にして動かします。
+リストの「まだ作っていない」を確かめてから、`src/constants.py` の `IS_DRY_RUN` を `False` にして動かします。
 
 途中で失敗しても、作り終えたタスクには連携キーが入っているので、次の実行で「作成済み（連携キー）」になり、そのままやり直せます。
 
