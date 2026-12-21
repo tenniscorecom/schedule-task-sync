@@ -7,8 +7,7 @@ from comken.runtime import dry_run, is_dry_run
 
 import main as main_module
 import src.run as run_module
-from src.access import Job
-from src.constants import LINE_WORK
+from src.access import LINE_WORK, Job
 from src.decide import Status
 from src.result_list import Judgement, write_result_list
 from tests.fakes import FakeAccess, FakeSalesforce, write_config
@@ -43,7 +42,6 @@ class TestRunSettings:
         monkeypatch.setattr(run_module, "config", write_config(tmp_path, sandbox=value))
         monkeypatch.setattr(run_module, "Solution", fake_solution)
         monkeypatch.setattr(run_module, "AccessDatabase", FakeAccess)
-        monkeypatch.setattr(run_module, "OUTPUT_FOLDER", tmp_path / "out")
         FakeAccess.reset(Table([], []))
 
         run_module.run()
@@ -65,7 +63,6 @@ class TestRunSettings:
         monkeypatch.setattr(
             run_module, "Solution", lambda **_: FakeSalesforce(tasks=[], contacts=[])
         )
-        monkeypatch.setattr(run_module, "OUTPUT_FOLDER", tmp_path / "out")
         FakeAccess.reset(Table([], []))
         FakeAccess.tables["Q_別のクエリ"] = Table(["受付番号"], [])
 

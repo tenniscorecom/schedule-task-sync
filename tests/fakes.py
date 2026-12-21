@@ -1,7 +1,7 @@
 """テスト用の偽の Access と Salesforce と config。
 
 偽の Salesforce は受け取った SOQL の IN / LIKE の値で絞って返すので、SOQL の組み立て
-（分割・引用符）も一緒に確かめられる。API 名は src/constants.py から読む。
+（分割・引用符）も一緒に確かめられる。API 名は src/salesforce.py から読む。
 """
 
 import re
@@ -14,31 +14,35 @@ from comken.core.table import Table
 from comken.exceptions import SalesforceError, SalesforceInsertError, SalesforceRequestError
 from comken.runtime import is_dry_run
 
-from src.constants import (
-    CONTACT_CUSTOMER_CODE,
+from src.access import (
     ENABLED_MASTER,
     LEAD_DAYS_MASTER,
     OWNER_MASTER,
+    TEAM_MASTER,
+    WORK_COMPANY_MASTER,
+    Master,
+)
+from src.salesforce import (
+    CONTACT_CUSTOMER_CODE,
     TASK_CONTACT,
     TASK_CUSTOMER_CODE,
     TASK_KEY,
     TASK_OBJECT,
     TASK_STATUS,
     TASK_SUBJECT,
-    TEAM_MASTER,
-    WORK_COMPANY_MASTER,
-    Master,
 )
-from src.constants import SCHEDULE_SUBJECT as SUBJECT
 
 # テスト用の config.ini に書く、案件のクエリ名
 RECEIPT_QUERY = "Q_受付"
+
+# config.ini.example と同じ件名の言葉（write_config で書く値）
+SUBJECT = "日程調整依頼"
 
 
 class FakeSalesforce:
     """``query_rows`` と ``insert_many`` だけを持つ偽の Salesforce。
 
-    API 名は src/constants.py から読むので、定数を実名に直してもテストはそのまま通る。
+    API 名は src/salesforce.py から読むので、定数を実名に直してもテストはそのまま通る。
     """
 
     def __init__(self, *, tasks: list[dict[str, str]], contacts: list[dict[str, str]]) -> None:
@@ -171,6 +175,7 @@ def write_config(
     dry_run: str = "true",
     sandbox: str = "true",
     receipt_query: str = RECEIPT_QUERY,
+    new_subject: str = "{日程調整}（{工事}）",
 ) -> Config:
     """テスト用の config.ini を書いて、読み込んだ Config を返す。
 
@@ -186,7 +191,18 @@ def write_config(
         f"SANDBOX = {sandbox}\n"
         "\n"
         "[ACCESS]\n"
-        f"RECEIPT_QUERY = {receipt_query}\n",
+        "DATABASE_PATH = ./受付.accdb\n"
+        f"RECEIPT_QUERY = {receipt_query}\n"
+        "\n"
+        "[RESULT]\n"
+        "OUTPUT_FOLDER = ./out\n"
+        "\n"
+        "[SUBJECT]\n"
+        f"SCHEDULE = {SUBJECT}\n"
+        "LINE = 回線\n"
+        "TV = 光テレビ\n"
+        "CONSULT = 電話コンサル\n"
+        f"NEW = {new_subject}\n",
         encoding="utf-8",
     )
     return Config(path)

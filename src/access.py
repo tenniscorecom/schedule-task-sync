@@ -2,8 +2,8 @@
 
 案件は Oracle へのパススルークエリで読む（Python から Oracle へ直接つなげないため、
 Access を経由する）。
-マスタは Access の中のテーブル。テーブル名・列名は ``src/constants.py`` にある。
-案件のクエリ名は ``config.ini`` にある。
+マスタは Access の中のテーブル。テーブル名・列名は、このファイルの先頭にある。
+Access の場所と案件のクエリ名は ``config.ini`` にある。
 
 案件の行を ``Job`` に整えるのは ``to_jobs``（読み先を知らない）。いずれ ODBC（pyodbc）で
 Oracle から直接読むようにしても、``run.py`` で表を取る 1 行を変えるだけで済む。
@@ -11,36 +11,55 @@ Oracle から直接読むようにしても、``run.py`` で表を取る 1 行�
 
 import logging
 from dataclasses import dataclass
+from typing import NamedTuple
 
 from comken.core.table import Table
 from comken.core.text import normalize
 from comken.exceptions import ComkenError
 from comken.toolbox.access import AccessDatabase
 
-from src.constants import (
-    COL_CONTRACTOR,
-    COL_CUSTOMER_ID,
-    COL_OLD_NEW,
-    COL_RECEIPT_KIND,
-    COL_RECEIPT_NO,
-    COL_ROUTE,
-    COL_TEAM,
-    COL_TV_NEED,
-    COL_WORK_COMPANY,
-    ENABLED_MASTER,
-    LEAD_DAYS_MASTER,
-    LINE_WORK,
-    OWNER_MASTER,
-    RECEIPT_KIND_DIGITS,
-    TEAM_MASTER,
-    TV_NEEDED,
-    TV_WORK,
-    WORK_COMPANY_MASTER,
-    WORK_TYPE_NAMES,
-    Master,
-)
-
 logger = logging.getLogger(__name__)
+
+# ━━ 工事の種類と連携キー ━━
+# 連携キー = 受付番号 10 桁 + 受付区分 1 桁 + 工事 1 桁
+
+# 11 桁目。受付区分の文言 → 番号。文言が増えたらここに足す（ここに無い文言の案件は作らない）
+RECEIPT_KIND_DIGITS = {"回線新規契約": "0"}
+# 12 桁目（3 は STB。このツールでは作らない）
+LINE_WORK = "1"
+TV_WORK = "2"
+# 結果の CSV の「カテゴリー」列に出す名前
+WORK_TYPE_NAMES = {LINE_WORK: "回線工事", TV_WORK: "光テレビ"}
+# 回線工事は必ず要る。「光テレビ要否」がこの値のときだけ、光テレビも要る
+TV_NEEDED = "要"
+
+# ━━ 案件のパススルークエリの列 ━━
+COL_RECEIPT_NO = "受付番号"
+COL_CUSTOMER_ID = "お客様ID"
+COL_CONTRACTOR = "工事委託会社"
+COL_WORK_COMPANY = "作業会社"
+COL_TEAM = "施工班"
+COL_ROUTE = "ルート局"
+COL_OLD_NEW = "新旧区分コード"
+COL_RECEIPT_KIND = "受付区分"
+COL_TV_NEED = "光テレビ要否"
+
+
+# ━━ マスタ ━━
+class Master(NamedTuple):
+    """マスタ 1 つ。``key`` 列の値から ``value`` 列の値を引く。"""
+
+    table: str
+    key: str
+    value: str
+
+
+LEAD_DAYS_MASTER = Master("m_工事委託会社", key="工事委託会社", value="日数")
+# 「有効」列は Access の Yes/No 型。True なら有効、False と空欄は無効（下の is_enabled）
+ENABLED_MASTER = Master("m_工事委託会社", key="工事委託会社", value="有効")
+WORK_COMPANY_MASTER = Master("m_作業会社", key="作業会社", value="SalesforceID")
+OWNER_MASTER = Master("m_所有者", key="施工班", value="SalesforceID")
+TEAM_MASTER = Master("m_ルート局", key="ルート局", value="施工班")
 
 
 @dataclass(frozen=True)

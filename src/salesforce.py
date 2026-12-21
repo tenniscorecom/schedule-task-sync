@@ -1,4 +1,4 @@
-"""Salesforce のタスク2・コンタクトを取る。API 名は ``src/constants.py`` にある。"""
+"""Salesforce のタスク2・コンタクトを取る。API 名は、このファイルの先頭にある。"""
 
 import re
 from collections.abc import Iterable
@@ -8,15 +8,19 @@ from itertools import batched
 from comken.core.text import normalize
 from comken.toolbox.salesforce.client import SalesforceBase
 
-from src.constants import (
-    CONTACT_CUSTOMER_CODE,
-    TASK_CONTACT,
-    TASK_CUSTOMER_CODE,
-    TASK_KEY,
-    TASK_OBJECT,
-    TASK_STATUS,
-    TASK_SUBJECT,
-)
+# ━━ Salesforce の API 名 ━━
+TASK_OBJECT = "Task2__c"
+TASK_SUBJECT = "Subject__c"
+TASK_KEY = "LinkKey__c"  # 連携キー
+TASK_CONTACT = "Contact__c"
+TASK_BODY = "Body__c"
+TASK_WORK_COMPANY = "WorkCompany__c"
+TASK_OWNER = "OwnerId"
+# タスクの状況（対応中・未着手など）。社内で確かめた名前（2026-12-21）
+TASK_STATUS = "Status__c"
+CONTACT_CUSTOMER_CODE = "CustomerCode__c"
+# タスクから紐付いたコンタクトのカスタマーコードをたどる名前（参照項目の __c を __r にする）
+TASK_CUSTOMER_CODE = f"{TASK_CONTACT.removesuffix('__c')}__r.{CONTACT_CUSTOMER_CODE}"
 
 # 1 回の SOQL に並べる受付番号の数。500 件を 1 回に並べると URL が長すぎて断られることがある
 LIKE_BATCH_SIZE = 200

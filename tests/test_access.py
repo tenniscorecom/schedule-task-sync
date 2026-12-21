@@ -8,8 +8,7 @@ from comken.core.table import Table
 from comken.exceptions import ComkenError, TableColumnNotFoundError, TableDuplicateKeyError
 from comken.toolbox.access import AccessDatabase
 
-from src.access import Job, read_masters, to_jobs
-from src.constants import ENABLED_MASTER, RECEIPT_KIND_DIGITS, TEAM_MASTER
+from src.access import ENABLED_MASTER, RECEIPT_KIND_DIGITS, TEAM_MASTER, Job, read_masters, to_jobs
 from tests.fakes import FakeAccess, contractor_master
 
 

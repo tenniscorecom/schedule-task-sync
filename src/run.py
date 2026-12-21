@@ -22,11 +22,10 @@ from comken.toolbox.salesforce.client import SalesforceBase
 from comken.toolbox.salesforce.sites import Solution
 
 from src.access import Job, Masters, read_masters, to_jobs
-from src.constants import ACCESS_PATH, OUTPUT_FOLDER, TASK_OBJECT
-from src.decide import Outcome, Status, decide
+from src.decide import Outcome, Status, Subjects, decide, read_subjects
 from src.new_task import MissingMasterError, build_task
 from src.result_list import Judgement, write_result_list
-from src.salesforce import Task, find_contacts, find_tasks
+from src.salesforce import TASK_OBJECT, Task, find_contacts, find_tasks
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +50,9 @@ OUTCOME_ORDER = [
 def run() -> list[Judgement]:
     """案件とタスクを突き合わせ、足りないタスクを作り、案件ごとの判定を返す。"""
     # ── 1. Access から、マスタと案件を読む ──
-    with AccessDatabase(ACCESS_PATH) as access:
+    # 件名の言葉は先に読む（書き方が違えば、Access や Salesforce に繋ぐ前に止まる）
+    subjects = read_subjects(config.SUBJECT)
+    with AccessDatabase(config.ACCESS.DATABASE_PATH) as access:
         masters = read_masters(access)
         # ODBC で Oracle から直接読むようにするときは、ここで案件の表を取る
         jobs = to_jobs(access.read_table(config.ACCESS.RECEIPT_QUERY), masters)
@@ -61,7 +62,7 @@ def run() -> list[Judgement]:
     try:
         with Solution(sandbox=config.SALESFORCE.SANDBOX) as salesforce:
             # ── 2. Salesforce の今のタスクと突き合わせ、案件ごとにどうするかを決める ──
-            judge_all(salesforce, result, masters)
+            judge_all(salesforce, result, masters, subjects)
             # 同じタスクを 2 つ作らないよう、連携キーが同じ案件を 1 件にしぼる
             mark_same_keys(result)
             # ── 3. 「作成対象」になった案件のタスクを作る ──
@@ -75,7 +76,9 @@ def run() -> list[Judgement]:
     return result
 
 
-def judge_all(salesforce: SalesforceBase, result: list[Judgement], masters: Masters) -> None:
+def judge_all(
+    salesforce: SalesforceBase, result: list[Judgement], masters: Masters, subjects: Subjects
+) -> None:
     """500 件ずつ、タスクとコンタクトを取って判定し、結果の「未判定」を置き換える。"""
     for start in range(0, len(result), CHUNK_SIZE):
         chunk = [row.job for row in result[start : start + CHUNK_SIZE]]
@@ -84,20 +87,26 @@ def judge_all(salesforce: SalesforceBase, result: list[Judgement], masters: Mast
         tasks = find_tasks(salesforce, [job.receipt_no for job in chunk], customer_ids)
         contacts = find_contacts(salesforce, customer_ids)
         # 取ったタスクとコンタクトを使って、1 件ずつ判定する
-        result[start : start + CHUNK_SIZE] = [judge(job, tasks, contacts, masters) for job in chunk]
+        result[start : start + CHUNK_SIZE] = [
+            judge(job, tasks, contacts, masters, subjects) for job in chunk
+        ]
 
 
 def judge(
-    job: Job, tasks: list[Task], contacts: dict[str, list[str]], masters: Masters
+    job: Job,
+    tasks: list[Task],
+    contacts: dict[str, list[str]],
+    masters: Masters,
+    subjects: Subjects,
 ) -> Judgement:
     """案件 1 件を判定し、作るならタスクの中身まで組み立てる。"""
-    decision = decide(job, tasks, contacts, masters)
+    decision = decide(job, tasks, contacts, masters, subjects)
     # 作らない案件は、判定と理由だけを残して終わり
     if decision.status != Status.TO_CREATE:
         return Judgement(job, decision.status, decision.reason, decision.task_id)
     # 作る案件は、タスクに入れる中身をここで組み立てておく（まだ送らない）
     try:
-        record = build_task(job, decision.contact_id, masters)
+        record = build_task(job, decision.contact_id, masters, subjects)
     except MissingMasterError as error:
         # 会社や施工班がマスタに無いと中身を決められないので、作らずに理由を残す
         return Judgement(job, Status.NO_MASTER, str(error))
@@ -173,7 +182,7 @@ def report(result: list[Judgement]) -> None:
         needs_look = outcome in (Outcome.REJECTED, Outcome.UNKNOWN, Outcome.NEEDS_CHECK)
         level = logging.WARNING if needs_look and counts[outcome] else logging.INFO
         logger.log(level, "[件数] %s: %d 件", outcome, counts[outcome])
-    if path := write_result_list(result, OUTPUT_FOLDER):
+    if path := write_result_list(result, config.RESULT.OUTPUT_FOLDER):
         logger.info("結果の CSV を書きました（理由は CSV を見る）: %s", path)
 
 

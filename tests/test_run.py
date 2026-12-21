@@ -12,19 +12,17 @@ from pathlib import Path
 import pytest
 from comken import dry_run
 from comken.core.table import Table
-from comken.exceptions import SalesforceError, SalesforceRequestError
+from comken.exceptions import ComkenError, SalesforceError, SalesforceRequestError
 
 import src.decide as decide_module
 import src.new_task as new_task_module
 import src.run as run_module
 import src.salesforce as salesforce_module
-from src.constants import (
-    COL_OLD_NEW,
-    COL_RECEIPT_KIND,
-    COL_TV_NEED,
-    CONSULT_SUBJECT,
-    LEAD_DAYS_MASTER,
-    OWNER_MASTER,
+from src.access import COL_OLD_NEW, COL_RECEIPT_KIND, COL_TV_NEED, LEAD_DAYS_MASTER, OWNER_MASTER
+from src.decide import INVALID_KEY, OUTCOMES, Outcome, Status
+from src.result_list import Judgement
+from src.run import run
+from src.salesforce import (
     TASK_BODY,
     TASK_CONTACT,
     TASK_KEY,
@@ -33,9 +31,6 @@ from src.constants import (
     TASK_SUBJECT,
     TASK_WORK_COMPANY,
 )
-from src.decide import OUTCOMES, Outcome, Status
-from src.result_list import Judgement
-from src.run import run
 from tests.fakes import (
     RECEIPT_QUERY,
     FakeAccess,
@@ -68,7 +63,6 @@ def job(
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
     """出力先・Access・Salesforce・設定を差し替え、run() を呼んで判定を返す関数を渡す。"""
-    monkeypatch.setattr(run_module, "OUTPUT_FOLDER", tmp_path / "out")
     monkeypatch.setattr(run_module, "AccessDatabase", FakeAccess)
     monkeypatch.setattr(run_module, "config", write_config(tmp_path))
     monkeypatch.setattr(new_task_module, "today", lambda: dt.date(2027, 1, 1))
@@ -170,13 +164,18 @@ class TestLineAndTv:
         ],
     )
     def test_task_without_link_key_is_told_apart_by_subject(self, setup, subject, line, tv) -> None:
-        salesforce = FakeSalesforce(tasks=[task("T1", "", "C1", subject=subject)], contacts=[CON1])
+        salesforce = FakeSalesforce(
+            tasks=[task("T1", INVALID_KEY, "C1", subject=subject)], contacts=[CON1]
+        )
         result = setup([job("0123456789", "C1", 光テレビ要否="要")], salesforce)
 
         assert [row.status for row in result] == [line, tv]
 
     def test_clear_subject_wins_over_unclear_one(self, setup) -> None:
-        tasks = [task("T1", "", "C1"), task("T2", "", "C1", subject="日程調整依頼（回線）")]
+        tasks = [
+            task("T1", INVALID_KEY, "C1"),
+            task("T2", INVALID_KEY, "C1", subject="日程調整依頼（回線）"),
+        ]
         result = setup([job("0123456789", "C1")], FakeSalesforce(tasks=tasks, contacts=[CON1]))
 
         assert (result[0].status, result[0].task_id) == (Status.MATCHED_BY_CUSTOMER, "T2")
@@ -206,14 +205,23 @@ class TestLineAndTv:
 
 
 class TestMatchByCustomerID:
-    @pytest.mark.parametrize("key", ["", "999999999999", "9999999999", "01"])
-    def test_task_with_unusable_link_key_matches_by_customer_id(self, setup, key) -> None:
+    def test_task_with_unusable_link_key_matches_by_customer_id(self, setup) -> None:
         salesforce = FakeSalesforce(
-            tasks=[task("T1", key, "C1", subject="日程調整依頼（回線）")], contacts=[]
+            tasks=[task("T1", INVALID_KEY, "C1", subject="日程調整依頼（回線）")], contacts=[]
         )
         result = setup([job("0123456789", "C1")], salesforce)
 
         assert _status(result, "0123456789") == Status.MATCHED_BY_CUSTOMER
+
+    @pytest.mark.parametrize("key", ["", "999999999999", "01"])
+    def test_other_keys_are_not_unlinked(self, setup, key) -> None:
+        """連携できていない連携キーは 99999999901 だけ。ほかの値はお客様ID で突き合わせない。"""
+        salesforce = FakeSalesforce(
+            tasks=[task("T1", key, "C1", subject="日程調整依頼（回線）")], contacts=[CON1]
+        )
+        result = setup([job("0123456789", "C1")], salesforce)
+
+        assert _status(result, "0123456789") == Status.CREATED
 
     def test_task_linked_to_another_job_does_not_count(self, setup) -> None:
         """同じお客様でも、連携キーが正しく入ったタスクは別の案件のもの。"""
@@ -268,7 +276,7 @@ class TestConsultTask:
     def test_consult_of_another_customer_does_not_stop(self, setup) -> None:
         """別のお客様の電話コンサルは、この案件には影響しない。"""
         salesforce = FakeSalesforce(
-            tasks=[task("T1", "", "C9", subject=CONSULT_SUBJECT, status="対応中")],
+            tasks=[task("T1", "", "C9", subject="電話コンサル", status="対応中")],
             contacts=[CON1, {"Id": "CON2", "CustomerCode": "C9"}],
         )
         result = setup([job("0123456789", "C1"), job("0123456780", "C9")], salesforce)
@@ -290,7 +298,7 @@ class TestConsultTask:
         salesforce = FakeSalesforce(
             tasks=[
                 task("T1", "012345678901", "C1"),
-                task("T2", "", "C1", subject=CONSULT_SUBJECT, status="対応中"),
+                task("T2", "", "C1", subject="電話コンサル", status="対応中"),
             ],
             contacts=[CON1],
         )
@@ -315,7 +323,7 @@ class TestConsultTask:
         result = setup([job("0123456789", "C1")], salesforce)
 
         row = _row(result, "0123456789")
-        assert row.reason == f"件名「{CONSULT_SUBJECT}」・状況「対応中」"
+        assert row.reason == f"件名「{'電話コンサル'}」・状況「対応中」"
         assert row.task_id == "T1"
 
 
@@ -594,14 +602,44 @@ class TestQueries:
         assert any("'C\\'1'" in soql for soql in salesforce.soqls)
 
 
-def test_api_names_are_written_only_in_constants() -> None:
-    """API 名を直すのは src/constants.py だけでよい（ほかのファイルに書いていない）。"""
+def test_api_names_are_written_only_in_salesforce() -> None:
+    """API 名を直すのは src/salesforce.py の先頭だけでよい（ほかのファイルに書いていない）。"""
     src = Path(run_module.__file__).parent
     names = set(
-        re.findall(r'"(\w+__c|OwnerId)"', (src / "constants.py").read_text(encoding="utf-8"))
+        re.findall(r'"(\w+__c|OwnerId)"', (src / "salesforce.py").read_text(encoding="utf-8"))
     )
     assert names
     for path in src.glob("*.py"):
-        if path.name != "constants.py":
+        if path.name != "salesforce.py":
             text = path.read_text(encoding="utf-8")
             assert not [name for name in names if name in text], path.name
+
+
+class TestSubjectSettings:
+    """件名は config.ini の [SUBJECT] で変えられる。"""
+
+    def test_new_subject_follows_config(self, setup, tmp_path, monkeypatch) -> None:
+        monkeypatch.setattr(
+            run_module,
+            "config",
+            write_config(tmp_path, name="subject.ini", new_subject="【至急】{日程調整}／{工事}"),
+        )
+        salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
+        setup([job("0123456789", "C1")], salesforce)
+
+        assert [record[TASK_SUBJECT] for _, record in salesforce.inserted] == [
+            "【至急】日程調整依頼／回線"
+        ]
+
+    def test_new_subject_without_words_stops(self, setup, tmp_path, monkeypatch) -> None:
+        """件名に {工事} が無いと、次の実行で見分けられず同じタスクを毎回作るので止まる。"""
+        monkeypatch.setattr(
+            run_module,
+            "config",
+            write_config(tmp_path, name="subject.ini", new_subject="{日程調整}"),
+        )
+        salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
+
+        with pytest.raises(ComkenError, match=r"\[SUBJECT\] NEW"):
+            setup([job("0123456789", "C1")], salesforce)
+        assert salesforce.inserted == []

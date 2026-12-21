@@ -5,15 +5,49 @@
 
 from typing import NamedTuple
 
-from src.access import Job, Masters
-from src.constants import (
-    CONSULT_ACTIVE_STATUSES,
-    CONSULT_SUBJECT,
-    INVALID_KEYS,
-    SCHEDULE_SUBJECT,
-    SUBJECT_WORDS,
-)
+from comken.exceptions import ComkenError
+
+from src.access import LINE_WORK, TV_WORK, Job, Masters
 from src.salesforce import Task
+
+# 連携が正しくできていないタスクに入っている連携キー。これはお客様ID で突き合わせる
+INVALID_KEY = "99999999901"
+# 電話コンサルのタスクがこの状況なら、日程調整依頼のタスクは作らない
+CONSULT_ACTIVE_STATUSES = frozenset({"対応中", "未着手"})
+
+
+class Subjects(NamedTuple):
+    """件名の言葉（config.ini の [SUBJECT]）。今あるタスクを見分けるのにも、作る件名にも使う。"""
+
+    schedule: str  # 日程調整依頼のタスクの件名にある言葉
+    words: dict[str, str]  # 工事 → 件名でどちらの工事かを見分ける言葉（回線・光テレビ）
+    consult: str  # 電話コンサルのタスクの件名にある言葉
+    new_format: str  # 作るタスクの件名。{日程調整} と {工事} が上の言葉になる
+
+    def new_subject(self, work_type: str) -> str:
+        """作るタスクの件名（例: 日程調整依頼（回線））。"""
+        return self.new_format.format(日程調整=self.schedule, 工事=self.words[work_type])
+
+
+def read_subjects(section: object) -> Subjects:
+    """config.ini の [SUBJECT] を読む。
+
+    作る件名に {日程調整} と {工事} が無いと、次の実行で自分の作ったタスクを見分けられず、
+    同じタスクを毎回作ってしまうので止まる。
+    """
+    subjects = Subjects(
+        schedule=section.SCHEDULE,
+        words={LINE_WORK: section.LINE, TV_WORK: section.TV},
+        consult=section.CONSULT,
+        new_format=section.NEW,
+    )
+    if "{日程調整}" not in subjects.new_format or "{工事}" not in subjects.new_format:
+        raise ComkenError(
+            f"config.ini の [SUBJECT] NEW に {{日程調整}} と {{工事}} の両方が要ります: "
+            f"{subjects.new_format}\n"
+            "対処: 例のように「{日程調整}（{工事}）」の形で、両方を残して書いてください。"
+        )
+    return subjects
 
 
 class Outcome:
@@ -90,7 +124,11 @@ def exclusion_reason(job: Job) -> str:
 
 
 def decide(
-    job: Job, tasks: list[Task], contacts: dict[str, list[str]], masters: Masters
+    job: Job,
+    tasks: list[Task],
+    contacts: dict[str, list[str]],
+    masters: Masters,
+    subjects: Subjects,
 ) -> Decision:
     """案件 1 件を判定する。
 
@@ -112,11 +150,11 @@ def decide(
     )
 
     # ── 2・3. タスクがもうある案件 ──
-    if found := _find_existing(job, tasks, customer_tasks):
+    if found := _find_existing(job, tasks, customer_tasks, subjects):
         return found
 
     # ── 4. 電話コンサルが対応中か未着手のタスクがある案件 ──
-    if found := _find_consult_task(customer_tasks):
+    if found := _find_consult_task(customer_tasks, subjects):
         return found
 
     # ── 5・6. タスクは無いが、作らない決まりの案件 ──
@@ -136,12 +174,14 @@ def decide(
     return Decision(Status.TO_CREATE, contact_id=contact_ids[0])
 
 
-def _find_existing(job: Job, tasks: list[Task], customer_tasks: list[Task]) -> Decision | None:
+def _find_existing(
+    job: Job, tasks: list[Task], customer_tasks: list[Task], subjects: Subjects
+) -> Decision | None:
     """案件のタスクがもうあれば、その判定を返す。"""
     # 1. 連携キー（受付番号 + 受付区分 + 工事）が同じ、日程調整依頼のタスクがある
     #    （受付番号が同じでも、回線工事と光テレビは別のタスク）
     same_job = [
-        task for task in tasks if task.key == job.link_key and SCHEDULE_SUBJECT in task.subject
+        task for task in tasks if task.key == job.link_key and subjects.schedule in task.subject
     ]
     for task in same_job:
         if task.has_contact:
@@ -155,29 +195,29 @@ def _find_existing(job: Job, tasks: list[Task], customer_tasks: list[Task]) -> D
     unlinked = [
         task
         for task in customer_tasks
-        if task.key in INVALID_KEYS and SCHEDULE_SUBJECT in task.subject
+        if task.key == INVALID_KEY and subjects.schedule in task.subject
     ]
     # 件名の言葉が同じ工事なら、この案件のタスクとみなす
     for task in unlinked:
-        if SUBJECT_WORDS[job.work_type] in task.subject:
+        if subjects.words[job.work_type] in task.subject:
             return Decision(Status.MATCHED_BY_CUSTOMER, task_id=task.task_id)
     # 件名に「回線」も「光テレビ」も無いタスク
     for task in unlinked:
-        if not any(word in task.subject for word in SUBJECT_WORDS.values()):
+        if not any(word in task.subject for word in subjects.words.values()):
             # この案件のタスクかもしれないので、作らずに人に確かめてもらう
             return Decision(Status.UNCLEAR_SUBJECT, f"件名「{task.subject}」", task.task_id)
     # この案件のタスクは見つからなかった
     return None
 
 
-def _find_consult_task(customer_tasks: list[Task]) -> Decision | None:
+def _find_consult_task(customer_tasks: list[Task], subjects: Subjects) -> Decision | None:
     """このお客様に、電話コンサルが対応中か未着手のタスクがあれば、その判定を返す。
 
     電話コンサルが動いている間はアポを受け付けないため、日程調整依頼は作らない。
     連携キーは見ない（電話コンサルのタスクの連携キーに何が入っているか分からないため）。
     """
     for task in customer_tasks:
-        if CONSULT_SUBJECT not in task.subject or task.status not in CONSULT_ACTIVE_STATUSES:
+        if subjects.consult not in task.subject or task.status not in CONSULT_ACTIVE_STATUSES:
             continue
         return Decision(
             Status.CONSULT_ACTIVE,

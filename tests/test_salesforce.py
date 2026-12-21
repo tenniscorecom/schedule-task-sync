@@ -4,8 +4,7 @@ from typing import cast
 
 from comken.toolbox.salesforce.client import SalesforceBase
 
-from src.constants import TASK_OBJECT, TASK_STATUS
-from src.salesforce import find_tasks
+from src.salesforce import TASK_OBJECT, TASK_STATUS, find_tasks
 from tests.fakes import FakeSalesforce, task
 
 
