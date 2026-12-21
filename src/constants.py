@@ -71,7 +71,7 @@ TASK_CONTACT = "Contact__c"
 TASK_BODY = "Body__c"
 TASK_WORK_COMPANY = "WorkCompany__c"
 TASK_OWNER = "OwnerId"
-# タスクの状況（対応中・未着手など）。仮の名前。ほかの API 名と同じく社内で直す
+# タスクの状況（対応中・未着手など）。社内で確かめた名前（2026-12-21）
 TASK_STATUS = "Status__c"
 CONTACT_CUSTOMER_CODE = "CustomerCode__c"
 # タスクから紐付いたコンタクトのカスタマーコードをたどる名前（参照項目の __c を __r にする）
