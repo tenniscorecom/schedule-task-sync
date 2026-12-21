@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from comken.core.dates import now
-from comken.runtime import dry_run
+from comken.runtime import dry_run, is_dry_run
 from comken.toolbox.csv import CSV
 
 from src.access import Job
@@ -55,8 +55,10 @@ def write_result_list(result: list[Judgement], folder: Path) -> Path | None:
         }
         for row in result
     ]
-    # 前の結果を上書きしないよう、ファイル名に日時を入れる
-    path = folder / f"タスク作成結果_{now():%Y%m%d_%H%M%S}.csv"
+    # 前の結果を上書きしないよう、ファイル名に日時を入れる。
+    # dry-run の結果は、ファイル名だけで本番の結果と見分けられるよう名前の最後に付ける
+    suffix = "_dry-run" if is_dry_run() else ""
+    path = folder / f"タスク作成結果_{now():%Y%m%d_%H%M%S}{suffix}.csv"
     # 作る前に中身を確かめるための CSV でもあるので、dry-run でもファイルは書く
     with dry_run(False), CSV(path) as csv:
         csv.replace(rows)

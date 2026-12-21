@@ -53,6 +53,8 @@ def run() -> list[Judgement]:
     """案件とタスクを突き合わせ、足りないタスクを作り、案件ごとの判定を返す。"""
     # サンドボックスと本番の区別は、書き間違いで取り違えないよう true か false だけを許す
     sandbox = read_bool_setting(config.SALESFORCE.SANDBOX, "SALESFORCE.SANDBOX")
+    # ログの最初に、dry-run か・どこに繋ぐかを出す（ログを見ればどちらで動かしたか分かるように）
+    logger.info("動かし方: %s", run_mode(sandbox))
     # ── 1. Access から、マスタと案件を読む ──
     with AccessDatabase(ACCESS_PATH) as access:
         masters = read_masters(access)
@@ -76,6 +78,13 @@ def run() -> list[Judgement]:
     # ── 4. 結果をログと CSV に出す ──
     report(result)
     return result
+
+
+def run_mode(sandbox: bool) -> str:
+    """dry-run か書き込むか、どこに繋ぐかを 1 行にする（ログの最初に出す）。"""
+    mode = "dry-run（タスクは作らない）" if is_dry_run() else "書き込み（タスクを作る）"
+    place = "サンドボックス" if sandbox else "本番"
+    return f"{mode}／接続先は Solution の{place}"
 
 
 def read_bool_setting(value: object, key: str) -> bool:

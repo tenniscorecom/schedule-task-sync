@@ -4,10 +4,14 @@ import pytest
 from comken.core.config import Config
 from comken.core.table import Table
 from comken.exceptions import ComkenError
-from comken.runtime import is_dry_run
+from comken.runtime import dry_run, is_dry_run
 
 import main as main_module
 import src.run as run_module
+from src.access import Job
+from src.constants import LINE_WORK
+from src.decide import Status
+from src.result_list import Judgement, write_result_list
 from tests.fakes import FakeAccess, FakeSalesforce, write_config
 
 
@@ -54,6 +58,30 @@ class TestRunSettings:
 
         assert received == {"sandbox": value == "true"}
 
+    @pytest.mark.parametrize(
+        ("dry_run_on", "sandbox", "expected"),
+        [
+            (True, "true", "dry-run（タスクは作らない）／接続先は Solution のサンドボックス"),
+            (False, "false", "書き込み（タスクを作る）／接続先は Solution の本番"),
+        ],
+    )
+    def test_run_mode_is_logged_first(
+        self, tmp_path, monkeypatch, caplog, dry_run_on, sandbox, expected
+    ) -> None:
+        """ログの最初の行で、dry-run か・どこに繋いだかが分かる。"""
+        monkeypatch.setattr(run_module, "config", write_config(tmp_path, sandbox=sandbox))
+        monkeypatch.setattr(
+            run_module, "Solution", lambda **_: FakeSalesforce(tasks=[], contacts=[])
+        )
+        monkeypatch.setattr(run_module, "AccessDatabase", FakeAccess)
+        monkeypatch.setattr(run_module, "OUTPUT_FOLDER", tmp_path / "out")
+        FakeAccess.reset(Table([], []))
+
+        with caplog.at_level("INFO"), dry_run(dry_run_on):
+            run_module.run()
+
+        assert caplog.records[0].getMessage() == f"動かし方: {expected}"
+
     def test_sandbox_must_be_true_or_false(self, tmp_path, monkeypatch) -> None:
         """「ture」のように書くと本番の組織につながってしまう。"""
         monkeypatch.setattr(run_module, "config", write_config(tmp_path, sandbox="ture"))
@@ -83,3 +111,24 @@ class TestRunSettings:
         run_module.run()
 
         assert "Q_別のクエリ" in requested
+
+
+@pytest.mark.parametrize("dry_run_on", [True, False])
+def test_result_file_name_shows_dry_run(tmp_path, dry_run_on) -> None:
+    """dry-run の結果の CSV は、ファイル名だけで本番の結果と見分けられる。"""
+    job = Job(
+        receipt_no="0123456789",
+        receipt_kind="回線新規契約",
+        work_type=LINE_WORK,
+        old_new="1",
+        customer_id="C1",
+        contractor="委託A",
+        work_company="作業A",
+        team="班A",
+    )
+    with dry_run(dry_run_on):
+        path = write_result_list([Judgement(job, Status.TO_CREATE)], tmp_path)
+
+    assert path is not None
+    assert path.exists()
+    assert path.name.endswith("_dry-run.csv") == dry_run_on
