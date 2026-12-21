@@ -21,9 +21,9 @@ from src.constants import (
     COL_OLD_NEW,
     COL_RECEIPT_KIND,
     COL_TV_NEED,
+    CONSULT_SUBJECT,
     LEAD_DAYS_MASTER,
     OWNER_MASTER,
-    RECEIPT_QUERY,
     TASK_BODY,
     TASK_CONTACT,
     TASK_KEY,
@@ -35,7 +35,14 @@ from src.constants import (
 from src.decide import OUTCOMES, Outcome, Status
 from src.result_list import Judgement
 from src.run import run
-from tests.fakes import FakeAccess, FakeSalesforce, contractor_master, task
+from tests.fakes import (
+    RECEIPT_QUERY,
+    FakeAccess,
+    FakeSalesforce,
+    contractor_master,
+    task,
+    write_config,
+)
 
 CON1 = {"Id": "CON1", "CustomerCode": "C1"}
 
@@ -59,15 +66,16 @@ def job(
 
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
-    """出力先・Access・Salesforce を差し替え、run() を呼んで判定を返す関数を渡す。"""
+    """出力先・Access・Salesforce・設定を差し替え、run() を呼んで判定を返す関数を渡す。"""
     monkeypatch.setattr(run_module, "OUTPUT_FOLDER", tmp_path / "out")
     monkeypatch.setattr(run_module, "AccessDatabase", FakeAccess)
+    monkeypatch.setattr(run_module, "config", write_config(tmp_path))
     monkeypatch.setattr(new_task_module, "today", lambda: dt.date(2027, 1, 1))
     FakeAccess.reset(Table([], []))
 
     def _run(rows: list[dict[str, object]], salesforce: FakeSalesforce) -> list[Judgement]:
         FakeAccess.tables[RECEIPT_QUERY] = Table(list(rows[0]) if rows else [], rows)
-        monkeypatch.setattr(run_module, "SALESFORCE_SITE", lambda **_: salesforce)
+        monkeypatch.setattr(run_module, "Solution", lambda **_: salesforce)
         return run()
 
     return _run
@@ -212,6 +220,90 @@ class TestMatchByCustomerID:
         result = setup([job("0123456789", "C1")], salesforce)
 
         assert _status(result, "0123456789") == Status.CREATED
+
+
+class TestConsultTask:
+    """電話コンサルが動いているお客様には、日程調整依頼を作らない。"""
+
+    def test_consult_in_progress_is_not_created(self, setup) -> None:
+        salesforce = FakeSalesforce(
+            tasks=[task("T1", "", "C1", subject="電話コンサル", status="対応中")], contacts=[CON1]
+        )
+        result = setup([job("0123456789", "C1")], salesforce)
+
+        assert _status(result, "0123456789") == Status.CONSULT_ACTIVE
+        assert salesforce.inserted == []
+
+    def test_consult_not_started_is_not_created(self, setup) -> None:
+        salesforce = FakeSalesforce(
+            tasks=[task("T1", "", "C1", subject="電話コンサル", status="未着手")], contacts=[CON1]
+        )
+        result = setup([job("0123456789", "C1")], salesforce)
+
+        assert _status(result, "0123456789") == Status.CONSULT_ACTIVE
+        assert salesforce.inserted == []
+
+    def test_finished_consult_is_created(self, setup) -> None:
+        """電話コンサルが片付いたお客様には、いつもどおり作る。"""
+        salesforce = FakeSalesforce(
+            tasks=[task("T1", "", "C1", subject="電話コンサル", status="完了")], contacts=[CON1]
+        )
+        result = setup([job("0123456789", "C1")], salesforce)
+
+        assert _status(result, "0123456789") == Status.CREATED
+
+    def test_consult_of_another_customer_does_not_stop(self, setup) -> None:
+        """別のお客様の電話コンサルは、この案件には影響しない。"""
+        salesforce = FakeSalesforce(
+            tasks=[task("T1", "", "C9", subject=CONSULT_SUBJECT, status="対応中")],
+            contacts=[CON1, {"Id": "CON2", "CustomerCode": "C9"}],
+        )
+        result = setup([job("0123456789", "C1"), job("0123456780", "C9")], salesforce)
+
+        assert _status(result, "0123456789") == Status.CREATED
+        assert _status(result, "0123456780") == Status.CONSULT_ACTIVE
+
+    def test_task_without_consult_in_subject_is_created(self, setup) -> None:
+        """対応中のタスクでも、件名が電話コンサルでなければ作る。"""
+        salesforce = FakeSalesforce(
+            tasks=[task("T1", "", "C1", subject="工事の相談", status="対応中")], contacts=[CON1]
+        )
+        result = setup([job("0123456789", "C1")], salesforce)
+
+        assert _status(result, "0123456789") == Status.CREATED
+
+    def test_existing_schedule_task_wins_over_consult(self, setup) -> None:
+        """日程調整依頼が既にあるときはそちらを先に結論にする。"""
+        salesforce = FakeSalesforce(
+            tasks=[
+                task("T1", "012345678901", "C1"),
+                task("T2", "", "C1", subject=CONSULT_SUBJECT, status="対応中"),
+            ],
+            contacts=[CON1],
+        )
+        result = setup([job("0123456789", "C1")], salesforce)
+
+        assert _status(result, "0123456789") == Status.MATCHED_BY_KEY
+
+    def test_consult_wins_over_disabled_contractor(self, setup) -> None:
+        """マスタで無効より先に、電話コンサルの判定を出す。"""
+        FakeAccess.tables[LEAD_DAYS_MASTER.table] = contractor_master({"委託A": (15, False)})
+        salesforce = FakeSalesforce(
+            tasks=[task("T1", "", "C1", subject="電話コンサル", status="対応中")], contacts=[CON1]
+        )
+        result = setup([job("0123456789", "C1")], salesforce)
+
+        assert _status(result, "0123456789") == Status.CONSULT_ACTIVE
+
+    def test_reason_shows_subject_and_status(self, setup) -> None:
+        salesforce = FakeSalesforce(
+            tasks=[task("T1", "", "C1", subject="電話コンサル", status="対応中")], contacts=[CON1]
+        )
+        result = setup([job("0123456789", "C1")], salesforce)
+
+        row = _row(result, "0123456789")
+        assert row.reason == f"件名「{CONSULT_SUBJECT}」・状況「対応中」"
+        assert row.task_id == "T1"
 
 
 class TestCreateTask:

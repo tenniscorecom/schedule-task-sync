@@ -1,9 +1,18 @@
-"""案件 1 件に、日程調整依頼タスクを作るかどうかを決める（README の「判定」の表と同じ順）。"""
+"""案件 1 件に、日程調整依頼タスクを作るかどうかを決める（README の「判定」の表と同じ順）。
+
+電話コンサルが対応中か未着手のお客様には、日程調整依頼のタスクを作らない。
+"""
 
 from typing import NamedTuple
 
 from src.access import Job, Masters
-from src.constants import INVALID_KEYS, SCHEDULE_SUBJECT, SUBJECT_WORDS
+from src.constants import (
+    CONSULT_ACTIVE_STATUSES,
+    CONSULT_SUBJECT,
+    INVALID_KEYS,
+    SCHEDULE_SUBJECT,
+    SUBJECT_WORDS,
+)
 from src.salesforce import Task
 
 
@@ -28,6 +37,7 @@ class Status:
     KEY_WITHOUT_CONTACT = "要確認（連携キーのタスクにコンタクトが無い）"
     MATCHED_BY_CUSTOMER = "作成済み（お客様ID）"
     UNCLEAR_SUBJECT = "要確認（件名から回線か光テレビか分からない）"
+    CONSULT_ACTIVE = "電話コンサルのタスクが対応中か未着手"
     DISABLED = "マスタで無効"
     EXCLUDED = "対象外の条件"
     NO_CONTACT = "コンタクトが無い"
@@ -48,6 +58,7 @@ OUTCOMES = {
     Status.KEY_WITHOUT_CONTACT: Outcome.NEEDS_CHECK,
     Status.MATCHED_BY_CUSTOMER: Outcome.NOT_NEEDED,
     Status.UNCLEAR_SUBJECT: Outcome.NEEDS_CHECK,
+    Status.CONSULT_ACTIVE: Outcome.NOT_NEEDED,
     Status.DISABLED: Outcome.NOT_NEEDED,
     Status.EXCLUDED: Outcome.NOT_NEEDED,
     Status.NO_CONTACT: Outcome.NEEDS_CHECK,
@@ -85,6 +96,9 @@ def decide(
 
     タスクがもうあるかを、有効・無効などの条件より先に調べる。逆にすると「もうあるから
     作らなかった」と「条件で外したから作らなかった」を見分けられない。
+
+    電話コンサルのタスクが対応中か未着手のときも、マスタで無効などより先に止めて、
+    日程調整依頼のタスクを作らない。
     """
     # ── 1. 連携キーを作れない案件 ──
     # 受付区分の文言が登録されていないと、11 桁目を決められない
@@ -95,13 +109,17 @@ def decide(
     if found := _find_existing(job, tasks):
         return found
 
-    # ── 4・5. タスクは無いが、作らない決まりの案件 ──
+    # ── 4. 電話コンサルが対応中か未着手のタスクがある案件 ──
+    if found := _find_consult_task(job, tasks):
+        return found
+
+    # ── 5・6. タスクは無いが、作らない決まりの案件 ──
     if job.contractor in masters.disabled_contractors:
         return Decision(Status.DISABLED, f"工事委託会社「{job.contractor}」が無効")
     if reason := exclusion_reason(job):
         return Decision(Status.EXCLUDED, reason)
 
-    # ── 6・7. 紐付けるコンタクトを決められない案件 ──
+    # ── 7・8. 紐付けるコンタクトを決められない案件 ──
     contact_ids = contacts.get(job.customer_id, [])
     if not contact_ids:
         return Decision(Status.NO_CONTACT, "" if job.customer_id else "お客様ID が空")
@@ -144,4 +162,29 @@ def _find_existing(job: Job, tasks: list[Task]) -> Decision | None:
             # この案件のタスクかもしれないので、作らずに人に確かめてもらう
             return Decision(Status.UNCLEAR_SUBJECT, f"件名「{task.subject}」", task.task_id)
     # この案件のタスクは見つからなかった
+    return None
+
+
+def _find_consult_task(job: Job, tasks: list[Task]) -> Decision | None:
+    """電話コンサルが対応中か未着手のタスクがあれば、その判定を返す。
+
+    電話コンサルが動いている間はアポを受け付けないため、日程調整依頼は作らない。
+    連携キーは見ない（電話コンサルのタスクの連携キーに何が入っているか分からないため）。
+    """
+    # お客様ID が空だと、どのタスクがこのお客様のものか分からないので、ここでは止めない
+    if not job.customer_id:
+        return None
+    for task in tasks:
+        if task.customer_id != job.customer_id:
+            continue
+        if CONSULT_SUBJECT not in task.subject:
+            continue
+        if task.status not in CONSULT_ACTIVE_STATUSES:
+            continue
+        return Decision(
+            Status.CONSULT_ACTIVE,
+            f"件名「{task.subject}」・状況「{task.status}」",
+            task_id=task.task_id,
+        )
+    # 電話コンサルのタスクは見つからなかった
     return None

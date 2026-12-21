@@ -1,4 +1,4 @@
-"""テスト用の偽の Access と Salesforce。
+"""テスト用の偽の Access と Salesforce と config。
 
 偽の Salesforce は受け取った SOQL の IN / LIKE の値で絞って返すので、SOQL の組み立て
 （分割・引用符）も一緒に確かめられる。API 名は src/constants.py から読む。
@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, ClassVar
 
+from comken.core.config import Config
 from comken.core.table import Table
 from comken.exceptions import SalesforceError, SalesforceInsertError, SalesforceRequestError
 from comken.runtime import is_dry_run
@@ -18,17 +19,20 @@ from src.constants import (
     ENABLED_MASTER,
     LEAD_DAYS_MASTER,
     OWNER_MASTER,
-    RECEIPT_QUERY,
     TASK_CONTACT,
     TASK_CUSTOMER_CODE,
     TASK_KEY,
     TASK_OBJECT,
+    TASK_STATUS,
     TASK_SUBJECT,
     TEAM_MASTER,
     WORK_COMPANY_MASTER,
     Master,
 )
 from src.constants import SCHEDULE_SUBJECT as SUBJECT
+
+# テスト用の config.ini に書く、案件のクエリ名
+RECEIPT_QUERY = "Q_受付"
 
 
 class FakeSalesforce:
@@ -38,7 +42,7 @@ class FakeSalesforce:
     """
 
     def __init__(self, *, tasks: list[dict[str, str]], contacts: list[dict[str, str]]) -> None:
-        # tasks: {"Id", "Subject", "Key", "Contact", "CustomerCode"}（_task() で作る）
+        # tasks: {"Id", "Subject", "Key", "Contact", "CustomerCode", "Status"}（task() で作る）
         # contacts: {"Id", "CustomerCode"}
         self.tasks = tasks
         self.contacts = contacts
@@ -88,6 +92,7 @@ class FakeSalesforce:
             for field, value in (
                 (TASK_KEY, task["Key"]),
                 (TASK_SUBJECT, task["Subject"]),
+                (TASK_STATUS, task["Status"]),
                 (TASK_CONTACT, task["Contact"]),
                 (TASK_CUSTOMER_CODE, task["CustomerCode"]),
             ):
@@ -120,7 +125,12 @@ class FakeSalesforce:
 
 
 def task(
-    task_id: str, key: str, customer: str, subject: str = SUBJECT, contact: str = "CON9"
+    task_id: str,
+    key: str,
+    customer: str,
+    subject: str = SUBJECT,
+    contact: str = "CON9",
+    status: str = "",
 ) -> dict[str, str]:
     """偽の Salesforce に置くタスク。contact を空にすると、コンタクトが紐付いていないタスク。"""
     return {
@@ -129,6 +139,7 @@ def task(
         "Key": key,
         "Contact": contact,
         "CustomerCode": customer if contact else "",
+        "Status": status,
     }
 
 
@@ -151,6 +162,34 @@ def contractor_master(contractors: dict[str, tuple[object, object]]) -> Table:
             for name, (days, enabled) in contractors.items()
         ],
     )
+
+
+def write_config(
+    folder: Path,
+    *,
+    name: str = "config.ini",
+    dry_run: str = "true",
+    sandbox: str = "true",
+    receipt_query: str = RECEIPT_QUERY,
+) -> Config:
+    """テスト用の config.ini を書いて、読み込んだ Config を返す。
+
+    Config は同じパスのファイルを読み直さないので、1 つのテストで 2 つ以上書くときは
+    name を変える。
+    """
+    path = folder / name
+    path.write_text(
+        "[RUN]\n"
+        f"DRY_RUN = {dry_run}\n"
+        "\n"
+        "[SALESFORCE]\n"
+        f"SANDBOX = {sandbox}\n"
+        "\n"
+        "[ACCESS]\n"
+        f"RECEIPT_QUERY = {receipt_query}\n",
+        encoding="utf-8",
+    )
+    return Config(path)
 
 
 class FakeAccess:

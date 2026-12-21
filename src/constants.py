@@ -5,21 +5,20 @@
 
 - タスクに入れる項目を増やす → ``src/new_task.py`` の ``build_task``
 - 「この案件は対象外」という条件を足す → ``src/decide.py`` の ``exclusion_reason``
+
+実行のたびに変える値（dry-run か否か・本番かサンドボックスか・案件のクエリ名）は
+``config.ini`` にある。ここはめったに変わらない値だけを書く。
 """
 
 from pathlib import Path
 from typing import NamedTuple
 
 from comken.core.files import project_dir
-from comken.toolbox.salesforce.sites import Solution
 
 # ━━ 1. 動かし方 ━━
 
-# True の間はタスクを作らず、ログと結果の CSV に出すだけ。CSV を確かめてから False にする
-IS_DRY_RUN = True
-# 接続する組織。本番の組織で動かすとき SALESFORCE_SANDBOX を False にする
-SALESFORCE_SITE = Solution
-SALESFORCE_SANDBOX = True
+# dry-run か否か・接続先（サンドボックスか本番か）は config.ini にある。
+# 実行のたびに変える値なので、コードには書かない
 # 案件とマスタが入っている Access。書き方の例: Path(r"C:\作業\受付.accdb")
 ACCESS_PATH: Path = project_dir() / "受付.accdb"
 # 結果の CSV を書くフォルダ（無ければ作る）
@@ -46,6 +45,10 @@ SCHEDULE_SUBJECT = "日程調整依頼"
 SUBJECT_WORDS = {LINE_WORK: "回線", TV_WORK: "光テレビ"}
 # 連携が正しくできていないタスクに入っている連携キー。これらはお客様ID で突き合わせる
 INVALID_KEYS = frozenset({"", "9" * 12, "9" * 10, "01"})
+# 件名にこの言葉があるタスクは、電話コンサル
+CONSULT_SUBJECT = "電話コンサル"
+# 電話コンサルのタスクがこの状況なら、日程調整依頼のタスクは作らない
+CONSULT_ACTIVE_STATUSES = frozenset({"対応中", "未着手"})
 
 # ━━ 4. 作るタスクの中身 ━━
 # 連携キー・コンタクト・作業会社・所有者は、案件とマスタから決まる
@@ -68,13 +71,15 @@ TASK_CONTACT = "Contact__c"
 TASK_BODY = "Body__c"
 TASK_WORK_COMPANY = "WorkCompany__c"
 TASK_OWNER = "OwnerId"
+# タスクの状況（対応中・未着手など）。仮の名前。ほかの API 名と同じく社内で直す
+TASK_STATUS = "Status__c"
 CONTACT_CUSTOMER_CODE = "CustomerCode__c"
 # タスクから紐付いたコンタクトのカスタマーコードをたどる名前（参照項目の __c を __r にする）
 TASK_CUSTOMER_CODE = f"{TASK_CONTACT.removesuffix('__c')}__r.{CONTACT_CUSTOMER_CODE}"
 
 # ━━ 6. Access のパススルークエリ（案件）━━
+# クエリの名前は config.ini の ACCESS.RECEIPT_QUERY にある（実行のたびに変える値）
 
-RECEIPT_QUERY = "Q_受付"
 COL_RECEIPT_NO = "受付番号"
 COL_CUSTOMER_ID = "お客様ID"
 COL_CONTRACTOR = "工事委託会社"

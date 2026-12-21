@@ -2,7 +2,8 @@
 
 案件は Oracle へのパススルークエリで読む（Python から Oracle へ直接つなげないため、
 Access を経由する）。
-マスタは Access の中のテーブル。クエリ名・テーブル名・列名は ``src/constants.py`` にある。
+マスタは Access の中のテーブル。テーブル名・列名は ``src/constants.py`` にある。
+案件のクエリ名は ``config.ini`` にある。
 
 案件の行を ``Job`` に整えるのは ``to_jobs``（読み先を知らない）。いずれ ODBC（pyodbc）で
 Oracle から直接読むようにしても、``run.py`` で表を取る 1 行を変えるだけで済む。

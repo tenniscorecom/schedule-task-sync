@@ -10,20 +10,20 @@
 import logging
 from collections import Counter
 
-from comken.exceptions import SalesforceError, SalesforceInsertError, SalesforceRequestError
+from comken import config
+from comken.exceptions import (
+    ComkenError,
+    SalesforceError,
+    SalesforceInsertError,
+    SalesforceRequestError,
+)
 from comken.runtime import is_dry_run
 from comken.toolbox.access import AccessDatabase
 from comken.toolbox.salesforce.client import SalesforceBase
+from comken.toolbox.salesforce.sites import Solution
 
 from src.access import Job, Masters, read_masters, to_jobs
-from src.constants import (
-    ACCESS_PATH,
-    OUTPUT_FOLDER,
-    RECEIPT_QUERY,
-    SALESFORCE_SANDBOX,
-    SALESFORCE_SITE,
-    TASK_OBJECT,
-)
+from src.constants import ACCESS_PATH, OUTPUT_FOLDER, TASK_OBJECT
 from src.decide import Outcome, Status, decide
 from src.new_task import MissingMasterError, build_task
 from src.result_list import Judgement, write_result_list
@@ -51,16 +51,18 @@ OUTCOME_ORDER = [
 
 def run() -> list[Judgement]:
     """案件とタスクを突き合わせ、足りないタスクを作り、案件ごとの判定を返す。"""
+    # サンドボックスと本番の区別は、書き間違いで取り違えないよう true か false だけを許す
+    sandbox = read_bool_setting(config.SALESFORCE.SANDBOX, "SALESFORCE.SANDBOX")
     # ── 1. Access から、マスタと案件を読む ──
     with AccessDatabase(ACCESS_PATH) as access:
         masters = read_masters(access)
         # ODBC で Oracle から直接読むようにするときは、ここで案件の表を取る
-        jobs = to_jobs(access.read_table(RECEIPT_QUERY), masters)
+        jobs = to_jobs(access.read_table(config.ACCESS.RECEIPT_QUERY), masters)
 
     # 全部の案件を「未判定」で先に並べておく。どこで止まっても、全部の案件が CSV に残る
     result = [Judgement(job, Status.NOT_JUDGED) for job in jobs]
     try:
-        with SALESFORCE_SITE(sandbox=SALESFORCE_SANDBOX) as salesforce:
+        with Solution(sandbox=sandbox) as salesforce:
             # ── 2. Salesforce の今のタスクと突き合わせ、案件ごとにどうするかを決める ──
             judge_all(salesforce, result, masters)
             # 同じタスクを 2 つ作らないよう、連携キーが同じ案件を 1 件にしぼる
@@ -74,6 +76,20 @@ def run() -> list[Judgement]:
     # ── 4. 結果をログと CSV に出す ──
     report(result)
     return result
+
+
+def read_bool_setting(value: object, key: str) -> bool:
+    """設定の値が true か false かを確かめて、bool として返す。
+
+    「はい」「ture」のように書き間違えた値を文字列のまま真とみなすと、本番の組織に
+    タスクを書いてしまう。そのため、true か false 以外はエラーで止める。
+    """
+    if isinstance(value, bool):
+        return value
+    raise ComkenError(
+        f"config.ini の {key} が true か false ではありません: {value!r}\n"
+        f"対処: config.ini の {key} を true か false に書き換えてから、もう一度実行してください。"
+    )
 
 
 def judge_all(salesforce: SalesforceBase, result: list[Judgement], masters: Masters) -> None:

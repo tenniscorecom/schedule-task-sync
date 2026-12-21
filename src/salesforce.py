@@ -13,6 +13,7 @@ from src.constants import (
     TASK_CUSTOMER_CODE,
     TASK_KEY,
     TASK_OBJECT,
+    TASK_STATUS,
     TASK_SUBJECT,
 )
 
@@ -24,6 +25,7 @@ class Task:
     task_id: str
     key: str  # 連携キー
     subject: str
+    status: str  # タスクの状況（対応中・未着手など）
     has_contact: bool  # コンタクトが紐付いているか
     customer_id: str  # 紐付いたコンタクトのカスタマーコード
 
@@ -46,7 +48,7 @@ def find_tasks(
         return []
     # 条件のどれか 1 つに当てはまるタスクを、1 回でまとめて取る
     rows = salesforce.query_rows(f"""
-SELECT Id, {TASK_KEY}, {TASK_SUBJECT}, {TASK_CONTACT}, {TASK_CUSTOMER_CODE}
+SELECT Id, {TASK_KEY}, {TASK_SUBJECT}, {TASK_STATUS}, {TASK_CONTACT}, {TASK_CUSTOMER_CODE}
 FROM {TASK_OBJECT}
 WHERE {" OR ".join(conditions)}
 """)
@@ -55,6 +57,7 @@ WHERE {" OR ".join(conditions)}
             task_id=str(row["Id"]),
             key=str(row.get(TASK_KEY, "")).strip(),
             subject=normalize(row.get(TASK_SUBJECT)),
+            status=normalize(row.get(TASK_STATUS)),
             has_contact=bool(row.get(TASK_CONTACT)),
             customer_id=normalize(row.get(TASK_CUSTOMER_CODE)),
         )

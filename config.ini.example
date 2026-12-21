@@ -1,0 +1,17 @@
+; =====================================================
+; schedule-task-sync の設定（実行のたびに変える値だけ）
+; 名前・文面・API 名など、めったに変えないものは src/constants.py にあります。
+; 初回に実行.bat を 1 度動かすと、このファイルをもとに config.ini が作られます。
+; =====================================================
+
+[RUN]
+; true の間はタスクを作らず、ログと結果の CSV に出すだけ。CSV を確かめてから false にする
+DRY_RUN = true
+
+[SALESFORCE]
+; true ならサンドボックス、false なら本番の組織（Solution）に繋ぐ
+SANDBOX = true
+
+[ACCESS]
+; 案件を読む Access のパススルークエリの名前
+RECEIPT_QUERY = Q_受付
