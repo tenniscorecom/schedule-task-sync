@@ -11,7 +11,12 @@ from typing import Any, ClassVar
 
 from comken.core.config import Config
 from comken.core.table import Table
-from comken.exceptions import SalesforceError, SalesforceInsertError, SalesforceRequestError
+from comken.exceptions import (
+    SalesforceError,
+    SalesforceInsertError,
+    SalesforceInsertStoppedError,
+    SalesforceRequestError,
+)
 from comken.runtime import is_dry_run
 
 from src.access import (
@@ -61,7 +66,9 @@ class FakeSalesforce:
         # このお客様ID のコンタクトを探すと、通信が切れる
         self.broken_customer_ids: set[str] = set()
         # insert_many に送ったタスクの連携キー（送るたびに 1 つの一覧）。送り直しを見つけるため
-        self.sent: list[list[str]] = []
+        self.sent: list[list[str]] = []  # 送った回ごとの連携キー
+        # 1 回に送る件数（本物は comken の INSERT_BATCH_SIZE = 200）
+        self.batch_size = 200
 
     def __enter__(self) -> "FakeSalesforce":
         return self
@@ -105,24 +112,42 @@ class FakeSalesforce:
             yield row
 
     def insert_many(self, object_name: str, records: list[dict[str, Any]]) -> list[str]:
-        """本物と同じく、作れない行があっても残りを作り、最後に例外で知らせる。"""
+        """本物と同じく batch_size 件ずつ送る。作れない行があっても残りを作り、最後に知らせる。
+
+        ある回が断られた・繋がらなかったら、本物と同じくそこで止まり、前の回の結果を例外に載せる。
+        """
         # dry-run 中に呼ばれたら、作らずに確かめるという約束が破れている
         assert not is_dry_run()
-        self.sent.append([data[TASK_KEY] for data in records])
-        contact_ids = {data.get(TASK_CONTACT) for data in records}
-        if contact_ids & self.disconnected_contacts:
-            raise SalesforceError("Salesforce に接続できませんでした")
-        if contact_ids & self.refused_contacts:
-            raise SalesforceRequestError("POST", "/composite/sobjects", 400, "INVALID_FIELD: 項目")
         record_ids: list[str] = []
         failures: list[tuple[int, str]] = []
-        for index, data in enumerate(records):
-            if data.get(TASK_CONTACT) in self.rejected_contacts:
-                record_ids.append("")
-                failures.append((index, "FIELD_INTEGRITY_EXCEPTION: 作れません"))
-                continue
-            self.inserted.append((object_name, data))
-            record_ids.append(f"NEW{len(self.inserted)}")
+        for start in range(0, len(records), self.batch_size):
+            batch = records[start : start + self.batch_size]
+            self.sent.append([data[TASK_KEY] for data in batch])
+            contact_ids = {data.get(TASK_CONTACT) for data in batch}
+            stop: SalesforceError | None = None
+            if contact_ids & self.disconnected_contacts:
+                stop = SalesforceError("Salesforce に接続できませんでした")
+            elif contact_ids & self.refused_contacts:
+                stop = SalesforceRequestError(
+                    "POST", "/composite/sobjects", 400, "INVALID_FIELD: 項目"
+                )
+            if stop:
+                raise SalesforceInsertStoppedError(
+                    object_name,
+                    record_ids,
+                    failures,
+                    start + len(batch),
+                    len(records),
+                    maybe_created=not isinstance(stop, SalesforceRequestError),
+                    cause=stop,
+                ) from stop
+            for offset, data in enumerate(batch):
+                if data.get(TASK_CONTACT) in self.rejected_contacts:
+                    record_ids.append("")
+                    failures.append((start + offset, "FIELD_INTEGRITY_EXCEPTION: 作れません"))
+                    continue
+                self.inserted.append((object_name, data))
+                record_ids.append(f"NEW{len(self.inserted)}")
         if failures:
             raise SalesforceInsertError(object_name, record_ids, failures)
         return record_ids

@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 from comken import dry_run
 from comken.core.table import Table
-from comken.exceptions import ComkenError, SalesforceError, SalesforceRequestError
+from comken.exceptions import ComkenError, SalesforceError, SalesforceInsertStoppedError
 from comken.toolbox.csv import CSV
 
 import src.decide as decide_module
@@ -509,8 +509,8 @@ class TestStopped:
     def test_disconnected_while_creating_is_unknown_and_not_resent(
         self, setup, tmp_path, monkeypatch
     ) -> None:
-        monkeypatch.setattr(run_module, "CREATE_SIZE", 1)
         salesforce = FakeSalesforce(tasks=[], contacts=[])
+        salesforce.batch_size = 1
         salesforce.disconnected_contacts = {"CON2"}
 
         with pytest.raises(SalesforceError, match="接続できません"):
@@ -530,11 +530,11 @@ class TestStopped:
         self, setup, tmp_path, monkeypatch
     ) -> None:
         """4xx は作られていないと分かるので、結果不明ではなく失敗にして理由を残す。"""
-        monkeypatch.setattr(run_module, "CREATE_SIZE", 1)
         salesforce = FakeSalesforce(tasks=[], contacts=[])
+        salesforce.batch_size = 1
         salesforce.refused_contacts = {"CON2"}
 
-        with pytest.raises(SalesforceRequestError):
+        with pytest.raises(SalesforceInsertStoppedError, match="INVALID_FIELD"):
             setup(self._three_jobs(salesforce), salesforce)
 
         rows = _read_list(tmp_path / "out")

@@ -3,7 +3,7 @@
 1. Access から案件とマスタを読み、全部の案件を「未判定」として結果に並べる
    （光テレビも要る行は、回線工事と光テレビの 2 件になる）
 2. 案件 500 件ずつ、そのタスクとコンタクトを Salesforce から取り、案件ごとに判定する
-3. 作る案件は、マスタから本文・作業会社・所有者を組み立て、200 件ずつ作る
+3. 作る案件は、マスタから本文・作業会社・所有者を組み立てて作る（comken が 200 件ずつ送る）
    （本番の API がまだ使えない間は、2 を Excel から読み、3 は Web から取り込む CSV に書く）
 4. 結果ごとの件数をログに出し、全部の案件の結果を CSV に書く（途中で止まっても書く）
 """
@@ -15,8 +15,8 @@ from functools import partial
 
 from comken import config
 from comken.exceptions import (
-    SalesforceError,
     SalesforceInsertError,
+    SalesforceInsertStoppedError,
     SalesforceRequestError,
 )
 from comken.runtime import is_dry_run
@@ -36,9 +36,6 @@ logger = logging.getLogger(__name__)
 # 1 回に Salesforce へ聞く案件の数。1 つの受付番号が 2 件になることがある。
 # SOQL は URL に載るので、長すぎる SOQL は src/salesforce.py で何回かに分けて聞く
 CHUNK_SIZE = 500
-# 1 回に作るタスクの数（Salesforce が 1 回で受け付ける上限）。
-# 返事が来ずに作れたか分からなくなるのは、この 1 回分だけで済む
-CREATE_SIZE = 200
 # ログに件数を出す順
 OUTCOME_ORDER = [
     Outcome.CREATED,
@@ -150,8 +147,10 @@ def mark_same_keys(result: list[Judgement]) -> None:
 
 
 def create_tasks(salesforce: SalesforceBase, result: list[Judgement]) -> None:
-    """「作成対象」のタスクを 200 件ずつ作り、判定と作ったタスクの Id を書き込む。
+    """「作成対象」のタスクを作り、判定と作ったタスクの Id を書き込む。
 
+    comken の insert_many が 200 件ずつ送る。ある回が断られた・返事が来なかったら、そこで止まる
+    （止まる前の回の結果は例外に載っている）。
     作るタスクには連携キーを入れるので、作れたタスクは次の実行で「作成済み（連携キー）」になる。
     そのため、作れたか分からない案件もこの実行では送り直さず、次の実行で確かめる。
     """
@@ -159,36 +158,38 @@ def create_tasks(salesforce: SalesforceBase, result: list[Judgement]) -> None:
         return  # 作らない。判定は「作成対象」（結果は未送信）のまま CSV に出る
 
     targets = [row for row in result if row.status == Status.TO_CREATE]
-    for start in range(0, len(targets), CREATE_SIZE):
-        _create_chunk(salesforce, targets[start : start + CREATE_SIZE])
-
-
-def _create_chunk(salesforce: SalesforceBase, targets: list[Judgement]) -> None:
-    failures: dict[int, str] = {}  # 断られた行の位置 → Salesforce が返した理由
     try:
         # 成功すると、送った順に、作ったタスクの Id が返る
         task_ids = salesforce.insert_many(TASK_OBJECT, [row.record for row in targets])
     except SalesforceInsertError as error:
-        # 一部だけ断られた。作れた分の Id と、断られた分の理由を受け取って次の 200 件へ進む
-        task_ids = error.record_ids
-        failures = dict(error.failures)
-    except SalesforceError as error:
-        # 4xx は要求ごと断られている（作られていない）。同じ理由で次も断られるので止まる
-        if isinstance(error, SalesforceRequestError) and error.status_code < 500:
-            _mark(targets, Status.REJECTED, error.detail)
-        else:
+        # 一部だけ断られた。ほかは作れている
+        _write_results(targets, error.record_ids, dict(error.failures))
+    except SalesforceInsertStoppedError as error:
+        # 止まる前の回は結果が分かっている。止まった回より後ろは送っていない（未送信のまま）
+        _write_results(targets, error.record_ids, dict(error.failures))
+        stopped = targets[error.stopped_at : error.batch_end]
+        cause = error.__cause__
+        if error.maybe_created:
             # 返事が来ない・5xx は、Salesforce 側では作れていることがある。送り直さずに止まる
-            _mark(targets, Status.UNKNOWN, str(error))
+            _mark(stopped, Status.UNKNOWN, str(cause))
+        else:
+            # 4xx は要求ごと断られている（作られていない）。同じ理由で次も断られるので止まる
+            reason = cause.detail if isinstance(cause, SalesforceRequestError) else str(cause)
+            _mark(stopped, Status.REJECTED, reason)
         raise
+    else:
+        _write_results(targets, task_ids, {})
 
-    # 案件ごとに、作れたか・断られたかを書き込む
-    for index, row in enumerate(targets):
+
+def _write_results(targets: list[Judgement], task_ids: list[str], failures: dict[int, str]) -> None:
+    """結果が分かった案件（task_ids の数だけ）に、作れたか・断られたかを書き込む。"""
+    for index, (row, task_id) in enumerate(zip(targets, task_ids, strict=False)):
         if index in failures:
             row.status = Status.REJECTED
             row.reason = failures[index]
         else:
             row.status = Status.CREATED
-            row.task_id = task_ids[index]
+            row.task_id = task_id
 
 
 def _mark(targets: list[Judgement], status: str, reason: str) -> None:
