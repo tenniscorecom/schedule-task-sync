@@ -128,6 +128,7 @@ CSV を Excel でダブルクリックして開くと、お客様ID・受付番�
 |---|---|
 | dry-run を外す | `config.ini` の `RUN.DRY_RUN` |
 | 本番の組織につなぐ | `config.ini` の `SALESFORCE.SANDBOX` |
+| API を使わず Excel から読む（本番の API が使えない間だけ） | `config.ini` の `SALESFORCE.READ_FROM_EXCEL`・`EXCEL_PATH`（下の「API が使えない間」） |
 | Access の場所・案件を読むクエリの名前 | `config.ini` の `ACCESS.DATABASE_PATH`・`ACCESS.RECEIPT_QUERY` |
 | 結果の CSV の出力先 | `config.ini` の `RESULT.OUTPUT_FOLDER` |
 | 件名の言葉（日程調整依頼・回線・光テレビ・電話コンサル）と作る件名の形 | `config.ini` の `[SUBJECT]` |
@@ -140,6 +141,23 @@ CSV を Excel でダブルクリックして開くと、お客様ID・受付番�
 
 - タスクに入れる項目を増やす: `src/new_task.py` の `build_task` に 1 行足す
 - 「この案件は対象外」という条件を足す: `src/decide.py` の `exclusion_reason`。返した文が CSV の「理由」に出る
+
+## API が使えない間（Excel から読み、Web から取り込む）
+
+本番の API がまだ使えない間だけの動かし方です。API が使えるようになったら
+`config.ini` の `READ_FROM_EXCEL` を `false` に戻すだけで、いつもの形（API で読んで作る）に戻ります。
+
+1. Salesforce からタスク2・コンタクトを書き出し、1 つの Excel に貼る
+   - テーブル「タスク」: 見出しは `Id`・`LinkKey__c`・`Subject__c`・`Status__c`・`Contact__c`・`Contact__r.CustomerCode__c`
+   - テーブル「コンタクト」: 見出しは `Id`・`CustomerCode__c`
+   - テーブル名・見出しは `src/excel_source.py` の先頭にある。レポートの見出し（項目の表示名）で貼るなら、そこを直す
+2. `config.ini` の `READ_FROM_EXCEL = true`、`EXCEL_PATH` にその Excel を書いて実行する
+   - Salesforce には繋がない。判定はいつもと同じで、作る案件は結果の CSV で「未送信」になる
+3. 出力先にできる `取り込むタスク_日時.csv` を、Salesforce の「データインポートウィザード」で
+   タスク2 に取り込む（文字コードは UTF-8。見出しは API 名なので、項目の対応付けを確かめる）
+
+取り込んだタスクには連携キーが入るので、次の実行では「作成済み（連携キー）」になります。
+取り込む前にもう一度実行すると、同じタスクがまた CSV に出ます（取り込むのは最後の 1 つだけ）。
 
 ## 実行
 

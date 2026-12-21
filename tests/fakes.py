@@ -174,6 +174,8 @@ def write_config(
     name: str = "config.ini",
     dry_run: str = "true",
     sandbox: str = "true",
+    read_from_excel: str = "false",
+    excel_path: str = "./salesforce.xlsx",
     receipt_query: str = RECEIPT_QUERY,
     new_subject: str = "{日程調整}（{工事}）",
 ) -> Config:
@@ -189,6 +191,8 @@ def write_config(
         "\n"
         "[SALESFORCE]\n"
         f"SANDBOX = {sandbox}\n"
+        f"READ_FROM_EXCEL = {read_from_excel}\n"
+        f"EXCEL_PATH = {excel_path}\n"
         "\n"
         "[ACCESS]\n"
         "DATABASE_PATH = ./受付.accdb\n"
@@ -241,3 +245,45 @@ class FakeAccess:
     @classmethod
     def set_master(cls, master: Master, pairs: dict[str, object]) -> None:
         cls.tables[master.table] = _master(master, pairs)
+
+
+def write_salesforce_excel(
+    path: Path,
+    tasks: list[dict[str, str]],
+    contacts: list[dict[str, str]],
+    *,
+    task_columns: list[str] | None = None,
+) -> Path:
+    """Salesforce から書き出したタスク2・コンタクトの Excel（テーブル 2 つ）を書く。
+
+    行は task() と、{"Id", "CustomerCode"} の dict で渡す（偽の Salesforce と同じ形）。
+    """
+    from openpyxl import Workbook
+    from openpyxl.worksheet.table import Table as ExcelTable
+
+    from src.excel_source import CONTACT_COLUMNS, TASK_COLUMNS
+
+    task_columns = task_columns or TASK_COLUMNS
+    task_keys = {
+        "Id": "Id",
+        TASK_KEY: "Key",
+        TASK_SUBJECT: "Subject",
+        TASK_STATUS: "Status",
+        TASK_CONTACT: "Contact",
+        TASK_CUSTOMER_CODE: "CustomerCode",
+    }
+    contact_keys = {"Id": "Id", CONTACT_CUSTOMER_CODE: "CustomerCode"}
+    book = Workbook()
+    book.remove(book.active)
+    for name, columns, keys, rows in [
+        ("タスク", task_columns, task_keys, tasks),
+        ("コンタクト", CONTACT_COLUMNS, contact_keys, contacts),
+    ]:
+        sheet = book.create_sheet(name)
+        sheet.append(columns)
+        for row in rows:
+            sheet.append([row[keys[column]] for column in columns])
+        last = sheet.cell(row=max(len(rows) + 1, 2), column=len(columns)).coordinate
+        sheet.add_table(ExcelTable(displayName=name, ref=f"A1:{last}"))
+    book.save(path)
+    return path

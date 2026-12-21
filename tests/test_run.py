@@ -13,6 +13,7 @@ import pytest
 from comken import dry_run
 from comken.core.table import Table
 from comken.exceptions import ComkenError, SalesforceError, SalesforceRequestError
+from comken.toolbox.csv import CSV
 
 import src.decide as decide_module
 import src.new_task as new_task_module
@@ -38,6 +39,7 @@ from tests.fakes import (
     contractor_master,
     task,
     write_config,
+    write_salesforce_excel,
 )
 
 CON1 = {"Id": "CON1", "CustomerCode": "C1"}
@@ -643,3 +645,66 @@ class TestSubjectSettings:
         with pytest.raises(ComkenError, match=r"\[SUBJECT\] NEW"):
             setup([job("0123456789", "C1")], salesforce)
         assert salesforce.inserted == []
+
+
+class TestReadFromExcel:
+    """本番の API がまだ使えない間は、Excel から読み、作るタスクは取り込み用の CSV に書く。"""
+
+    def _use_excel(self, tmp_path, monkeypatch, tasks, contacts, **kwargs) -> None:
+        path = write_salesforce_excel(tmp_path / "salesforce.xlsx", tasks, contacts, **kwargs)
+        monkeypatch.setattr(
+            run_module,
+            "config",
+            write_config(tmp_path, name="excel.ini", read_from_excel="true", excel_path=str(path)),
+        )
+
+    def test_judges_from_excel_without_salesforce(self, setup, tmp_path, monkeypatch) -> None:
+        self._use_excel(
+            tmp_path,
+            monkeypatch,
+            tasks=[
+                task("T1", "012345678901", "C1"),
+                task("T2", INVALID_KEY, "C2", subject="日程調整依頼（回線）"),
+                task("T3", "", "C4", subject="電話コンサル", status="対応中"),
+            ],
+            contacts=[CON1, {"Id": "CON3", "CustomerCode": "C3"}],
+        )
+        salesforce = FakeSalesforce(tasks=[], contacts=[])
+        result = setup(
+            [
+                job("0123456789", "C1"),
+                job("1111111111", "C2"),
+                job("2222222222", "C3"),
+                job("3333333333", "C4"),
+            ],
+            salesforce,
+        )
+
+        assert _status(result, "0123456789") == Status.MATCHED_BY_KEY
+        assert _status(result, "1111111111") == Status.MATCHED_BY_CUSTOMER
+        assert _status(result, "2222222222") == Status.TO_CREATE
+        assert _status(result, "3333333333") == Status.CONSULT_ACTIVE
+        # Salesforce には繋がない（聞かない・作らない）
+        assert salesforce.soqls == []
+        assert salesforce.inserted == []
+
+    def test_tasks_to_create_are_written_for_web_import(self, setup, tmp_path, monkeypatch) -> None:
+        self._use_excel(tmp_path, monkeypatch, tasks=[], contacts=[CON1])
+        setup(
+            [job("0123456789", "C1"), job("1111111111", "C9")],
+            FakeSalesforce(tasks=[], contacts=[]),
+        )
+
+        (path,) = (tmp_path / "out").glob("取り込むタスク_*.csv")
+        with CSV(path, read_only=True) as csv:
+            rows = csv.read().to_rows()
+        # 作る案件の 1 件だけ（コンタクトが無い案件は入らない）
+        assert [(row[TASK_KEY], row[TASK_SUBJECT], row[TASK_CONTACT]) for row in rows] == [
+            ("012345678901", "日程調整依頼（回線）", "CON1")
+        ]
+
+    def test_missing_column_stops(self, setup, tmp_path, monkeypatch) -> None:
+        self._use_excel(tmp_path, monkeypatch, tasks=[], contacts=[], task_columns=["Id", TASK_KEY])
+
+        with pytest.raises(ComkenError, match=r"タスク.*見出しがありません"):
+            setup([job("0123456789", "C1")], FakeSalesforce(tasks=[], contacts=[]))

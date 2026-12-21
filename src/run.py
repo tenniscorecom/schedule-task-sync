@@ -4,11 +4,14 @@
    （光テレビも要る行は、回線工事と光テレビの 2 件になる）
 2. 案件 500 件ずつ、そのタスクとコンタクトを Salesforce から取り、案件ごとに判定する
 3. 作る案件は、マスタから本文・作業会社・所有者を組み立て、200 件ずつ作る
+   （本番の API がまだ使えない間は、2 を Excel から読み、3 は Web から取り込む CSV に書く）
 4. 結果ごとの件数をログに出し、全部の案件の結果を CSV に書く（途中で止まっても書く）
 """
 
 import logging
 from collections import Counter
+from collections.abc import Callable
+from functools import partial
 
 from comken import config
 from comken.exceptions import (
@@ -23,8 +26,9 @@ from comken.toolbox.salesforce.sites import Solution
 
 from src.access import Job, Masters, read_masters, to_jobs
 from src.decide import Outcome, Status, Subjects, decide, read_subjects
+from src.excel_source import ExcelSource
 from src.new_task import MissingMasterError, build_task
-from src.result_list import Judgement, write_result_list
+from src.result_list import Judgement, write_import_list, write_result_list
 from src.salesforce import TASK_OBJECT, Task, find_contacts, find_tasks
 
 logger = logging.getLogger(__name__)
@@ -54,19 +58,34 @@ def run() -> list[Judgement]:
     subjects = read_subjects(config.SUBJECT)
     with AccessDatabase(config.ACCESS.DATABASE_PATH) as access:
         masters = read_masters(access)
-        # ODBC で Oracle から直接読むようにするときは、ここで案件の表を取る
+        # 案件もマスタも Access から読む（マスタが Access にあるので、案件も Access 経由にする）
         jobs = to_jobs(access.read_table(config.ACCESS.RECEIPT_QUERY), masters)
 
     # 全部の案件を「未判定」で先に並べておく。どこで止まっても、全部の案件が CSV に残る
     result = [Judgement(job, Status.NOT_JUDGED) for job in jobs]
     try:
-        with Solution(sandbox=config.SALESFORCE.SANDBOX) as salesforce:
-            # ── 2. Salesforce の今のタスクと突き合わせ、案件ごとにどうするかを決める ──
-            judge_all(salesforce, result, masters, subjects)
-            # 同じタスクを 2 つ作らないよう、連携キーが同じ案件を 1 件にしぼる
+        if config.SALESFORCE.READ_FROM_EXCEL:
+            # 本番の API がまだ使えない間: Salesforce に繋がず、Excel から読む
+            source = ExcelSource(config.SALESFORCE.EXCEL_PATH)
+            judge_all(source.find_tasks, source.find_contacts, result, masters, subjects)
             mark_same_keys(result)
-            # ── 3. 「作成対象」になった案件のタスクを作る ──
-            create_tasks(salesforce, result)
+            # 作るタスクは送らずに、Salesforce の Web 画面から取り込む CSV に書く
+            if path := write_import_list(result, config.RESULT.OUTPUT_FOLDER):
+                logger.info("Web から取り込むタスクの CSV を書きました: %s", path)
+        else:
+            with Solution(sandbox=config.SALESFORCE.SANDBOX) as salesforce:
+                # ── 2. Salesforce の今のタスクと突き合わせ、案件ごとにどうするかを決める ──
+                judge_all(
+                    partial(find_tasks, salesforce),
+                    partial(find_contacts, salesforce),
+                    result,
+                    masters,
+                    subjects,
+                )
+                # 同じタスクを 2 つ作らないよう、連携キーが同じ案件を 1 件にしぼる
+                mark_same_keys(result)
+                # ── 3. 「作成対象」になった案件のタスクを作る ──
+                create_tasks(salesforce, result)
     except BaseException:
         # 途中で止まった（Ctrl+C も含む）。そこまでの結果を残してから、元のエラーで止まる
         _report_on_error(result)
@@ -77,15 +96,19 @@ def run() -> list[Judgement]:
 
 
 def judge_all(
-    salesforce: SalesforceBase, result: list[Judgement], masters: Masters, subjects: Subjects
+    read_tasks: Callable[[list[str], list[str]], list[Task]],
+    read_contacts: Callable[[list[str]], dict[str, list[str]]],
+    result: list[Judgement],
+    masters: Masters,
+    subjects: Subjects,
 ) -> None:
     """500 件ずつ、タスクとコンタクトを取って判定し、結果の「未判定」を置き換える。"""
     for start in range(0, len(result), CHUNK_SIZE):
         chunk = [row.job for row in result[start : start + CHUNK_SIZE]]
         # 空のお客様ID は探しようがないので、ここで 1 回だけ除く
         customer_ids = [job.customer_id for job in chunk if job.customer_id]
-        tasks = find_tasks(salesforce, [job.receipt_no for job in chunk], customer_ids)
-        contacts = find_contacts(salesforce, customer_ids)
+        tasks = read_tasks([job.receipt_no for job in chunk], customer_ids)
+        contacts = read_contacts(customer_ids)
         # 取ったタスクとコンタクトを使って、1 件ずつ判定する
         result[start : start + CHUNK_SIZE] = [
             judge(job, tasks, contacts, masters, subjects) for job in chunk

@@ -10,7 +10,7 @@ from comken.runtime import dry_run, is_dry_run
 from comken.toolbox.csv import CSV
 
 from src.access import Job
-from src.decide import OUTCOMES
+from src.decide import OUTCOMES, Outcome
 
 logger = logging.getLogger(__name__)
 
@@ -62,4 +62,19 @@ def write_result_list(result: list[Judgement], folder: Path) -> Path | None:
     # 作る前に中身を確かめるための CSV でもあるので、dry-run でもファイルは書く
     with dry_run(False), CSV(path) as csv:
         csv.replace(rows)
+    return path
+
+
+def write_import_list(result: list[Judgement], folder: Path) -> Path | None:
+    """作るタスクを、Salesforce の Web 画面（データインポートウィザード）で取り込む CSV に書く。
+
+    見出しは API 名。取り込むときに項目の対応付けを確かめる。作るタスクが 0 件なら書かない。
+    """
+    records = [row.record for row in result if row.outcome == Outcome.NOT_SENT]
+    if not records:
+        return None
+    path = folder / f"取り込むタスク_{now():%Y%m%d_%H%M%S}.csv"
+    # 取り込む前に中身を確かめるファイルなので、dry-run でも書く
+    with dry_run(False), CSV(path) as csv:
+        csv.replace(records)
     return path
