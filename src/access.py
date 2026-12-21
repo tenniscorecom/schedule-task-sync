@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 from comken.core.table import Table
 from comken.core.text import normalize
+from comken.exceptions import ComkenError
 from comken.toolbox.access import AccessDatabase
 
 from src.constants import (
@@ -27,7 +28,6 @@ from src.constants import (
     COL_TV_NEED,
     COL_WORK_COMPANY,
     ENABLED_MASTER,
-    ENABLED_VALUES,
     LEAD_DAYS_MASTER,
     LINE_WORK,
     OWNER_MASTER,
@@ -104,12 +104,29 @@ def read_masters(access: AccessDatabase) -> Masters:
         work_company_ids={key: str(value) for key, value in lookup(WORK_COMPANY_MASTER).items()},
         owner_ids={key: str(value) for key, value in lookup(OWNER_MASTER).items()},
         team_by_route={key: normalize(value) for key, value in lookup(TEAM_MASTER).items()},
-        # 「有効」と読める値以外は、空欄も含めて全部無効とみなす
         disabled_contractors=frozenset(
-            key
-            for key, value in lookup(ENABLED_MASTER).items()
-            if normalize(value) not in ENABLED_VALUES
+            key for key, value in lookup(ENABLED_MASTER).items() if not is_enabled(key, value)
         ),
+    )
+
+
+def is_enabled(contractor: str, value: object) -> bool:
+    """工事委託会社のマスタの「有効」列（Yes/No 型）の値を、True / False のまま判定する。
+
+    normalize で文字にすると、True が "True" という文字になり、どの文字なら有効かを
+    別に決めておく必要が出る。Yes/No 型は True / False で読めるので、そのまま使う。
+    空欄（None か空文字。表に読むと空文字になることがある）は無効とみなす。
+    Yes/No 型でない値（文字・数値）が来たら、列の型が
+    違うので止まる（勝手に有効・無効を決めると、作るべきタスクを作らないことがある）。
+    """
+    if value is None or value == "":
+        return False
+    if isinstance(value, bool):
+        return value
+    raise ComkenError(
+        f"{ENABLED_MASTER.table} の「{ENABLED_MASTER.value}」列が Yes/No 型ではありません"
+        f"（工事委託会社「{contractor}」の値: {value!r}）。\n"
+        f"対処: Access で「{ENABLED_MASTER.value}」列のデータ型を Yes/No 型にしてください。"
     )
 
 

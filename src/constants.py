@@ -102,9 +102,8 @@ class Master(NamedTuple):
 
 
 LEAD_DAYS_MASTER = Master("m_工事委託会社", key="工事委託会社", value="日数")
+# 「有効」列は Access の Yes/No 型。True なら有効、False と空欄は無効（src/access.py の is_enabled）
 ENABLED_MASTER = Master("m_工事委託会社", key="工事委託会社", value="有効")
 WORK_COMPANY_MASTER = Master("m_作業会社", key="作業会社", value="SalesforceID")
 OWNER_MASTER = Master("m_所有者", key="施工班", value="SalesforceID")
 TEAM_MASTER = Master("m_ルート局", key="ルート局", value="施工班")
-# 「有効」列がこのどれかなら有効（Access の Yes/No 型は True か -1 で読める）。空欄は無効
-ENABLED_VALUES = frozenset({"True", "-1", "1", "有効"})

@@ -5,7 +5,7 @@ from typing import cast
 
 import pytest
 from comken.core.table import Table
-from comken.exceptions import TableColumnNotFoundError, TableDuplicateKeyError
+from comken.exceptions import ComkenError, TableColumnNotFoundError, TableDuplicateKeyError
 from comken.toolbox.access import AccessDatabase
 
 from src.access import Job, read_masters, to_jobs
@@ -107,10 +107,20 @@ def test_rows_differing_in_any_key_are_kept() -> None:
 
 @pytest.mark.parametrize(
     ("value", "is_enabled"),
-    [(True, True), (-1, True), ("有効", True), (False, False), ("無効", False), (None, False)],
+    [(True, True), (False, False), (None, False)],
 )
 def test_enabled_flag_of_contractor(value, is_enabled) -> None:
     FakeAccess.reset(Table([], []))
     FakeAccess.tables[ENABLED_MASTER.table] = contractor_master({"委託A": (15, value)})
 
     assert ("委託A" not in read_masters(_access()).disabled_contractors) == is_enabled
+
+
+@pytest.mark.parametrize("value", ["True", "有効", -1, 1])
+def test_enabled_flag_must_be_yes_no(value) -> None:
+    # 文字や数値で来たら、列の型が Yes/No 型ではないので止まる
+    FakeAccess.reset(Table([], []))
+    FakeAccess.tables[ENABLED_MASTER.table] = contractor_master({"委託A": (15, value)})
+
+    with pytest.raises(ComkenError, match="Yes/No 型"):
+        read_masters(_access())
