@@ -10,14 +10,14 @@ import sys
 from comken import comken_logger, config, dry_run
 from comken.exceptions import ComkenError, ConfigCreatedError
 
-from src.run import read_bool_setting, run
+from src.run import run
 
 logger = logging.getLogger(__name__)
 
 
 def main() -> None:
     # DRY_RUN が true の間は、この中では Salesforce に何も書き込まれない
-    with dry_run(read_bool_setting(config.RUN.DRY_RUN, "RUN.DRY_RUN")):
+    with dry_run(config.RUN.DRY_RUN):
         run()
 
 

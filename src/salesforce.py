@@ -3,6 +3,7 @@
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
+from itertools import batched
 
 from comken.core.text import normalize
 from comken.toolbox.salesforce.client import SalesforceBase
@@ -16,6 +17,9 @@ from src.constants import (
     TASK_STATUS,
     TASK_SUBJECT,
 )
+
+# 1 回の SOQL に並べる受付番号の数。500 件を 1 回に並べると URL が長すぎて断られることがある
+LIKE_BATCH_SIZE = 200
 
 
 @dataclass(frozen=True)
@@ -31,27 +35,33 @@ class Task:
 
 
 def find_tasks(
-    salesforce: SalesforceBase, receipt_nos: Iterable[str], customer_ids: Iterable[str]
+    salesforce: SalesforceBase, receipt_nos: Iterable[str], customer_ids: list[str]
 ) -> list[Task]:
-    """連携キーが受付番号で始まるか、コンタクトがお客様ID のタスクを、件名を問わず取る。"""
+    """連携キーが受付番号で始まるか、コンタクトがお客様ID のタスクを、件名を問わず取る。
+
+    ``customer_ids`` は空でないお客様ID（空を除くのは呼ぶ側で 1 回だけ）。
+    """
     # 受付番号は数字10桁。それ以外は連携キーと一致しようがない（LIKE に入れると _ などが
     # ワイルドカードとして働くので、数字10桁だけを並べる）
     # 同じ受付番号は回線工事と光テレビで 2 回来るので、1 つにまとめる（LIKE で両方取れる）
     numbers = dict.fromkeys(no for no in receipt_nos if re.fullmatch(r"\d{10}", no))
-    conditions = [f"{TASK_KEY} LIKE '{no}%'" for no in numbers]
-    customer_ids = [customer_id for customer_id in customer_ids if customer_id]
+    # SOQL は URL に載るので、LIKE は LIKE_BATCH_SIZE 個ずつに分けて聞く（長すぎると断られる）
+    where_clauses = [
+        " OR ".join(f"{TASK_KEY} LIKE '{no}%'" for no in batch)
+        for batch in batched(numbers, LIKE_BATCH_SIZE, strict=False)
+    ]
     # 連携キーが使えないタスクのために、お客様ID でも探す
     if customer_ids:
-        conditions.append(f"{TASK_CUSTOMER_CODE} IN ({soql_list(customer_ids)})")
-    # 調べる番号も お客様ID も無ければ、聞くまでもなく 0 件
-    if not conditions:
-        return []
-    # 条件のどれか 1 つに当てはまるタスクを、1 回でまとめて取る
-    rows = salesforce.query_rows(f"""
+        where_clauses.append(f"{TASK_CUSTOMER_CODE} IN ({soql_list(customer_ids)})")
+    # 連携キーとお客様ID の両方で当たったタスクは 1 つにまとめる（Id → 行）
+    rows: dict[str, dict] = {}
+    for where in where_clauses:
+        for row in salesforce.query_rows(f"""
 SELECT Id, {TASK_KEY}, {TASK_SUBJECT}, {TASK_STATUS}, {TASK_CONTACT}, {TASK_CUSTOMER_CODE}
 FROM {TASK_OBJECT}
-WHERE {" OR ".join(conditions)}
-""")
+WHERE {where}
+"""):
+            rows[str(row["Id"])] = row
     return [
         Task(
             task_id=str(row["Id"]),
@@ -61,13 +71,12 @@ WHERE {" OR ".join(conditions)}
             has_contact=bool(row.get(TASK_CONTACT)),
             customer_id=normalize(row.get(TASK_CUSTOMER_CODE)),
         )
-        for row in rows
+        for row in rows.values()
     ]
 
 
-def find_contacts(salesforce: SalesforceBase, customer_ids: Iterable[str]) -> dict[str, list[str]]:
-    """お客様ID（コンタクトのカスタマーコード）ごとの、コンタクトの Id を取る。"""
-    customer_ids = [customer_id for customer_id in customer_ids if customer_id]
+def find_contacts(salesforce: SalesforceBase, customer_ids: list[str]) -> dict[str, list[str]]:
+    """お客様ID（空でないもの）ごとの、コンタクトの Id を取る。"""
     if not customer_ids:
         return {}
     # お客様ID → コンタクトの Id の一覧。2 件以上あるお客様も見分けられるよう、一覧で持つ

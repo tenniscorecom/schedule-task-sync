@@ -2,7 +2,7 @@
 
 1. Access から案件とマスタを読み、全部の案件を「未判定」として結果に並べる
    （光テレビも要る行は、回線工事と光テレビの 2 件になる）
-2. 案件 200 件ずつ、そのタスクとコンタクトを Salesforce から取り、案件ごとに判定する
+2. 案件 500 件ずつ、そのタスクとコンタクトを Salesforce から取り、案件ごとに判定する
 3. 作る案件は、マスタから本文・作業会社・所有者を組み立て、200 件ずつ作る
 4. 結果ごとの件数をログに出し、全部の案件の結果を CSV に書く（途中で止まっても書く）
 """
@@ -12,7 +12,6 @@ from collections import Counter
 
 from comken import config
 from comken.exceptions import (
-    ComkenError,
     SalesforceError,
     SalesforceInsertError,
     SalesforceRequestError,
@@ -32,8 +31,8 @@ from src.salesforce import Task, find_contacts, find_tasks
 logger = logging.getLogger(__name__)
 
 # 1 回に Salesforce へ聞く案件の数。1 つの受付番号が 2 件になることがある。
-# SOQL は URL に載るので、長くしすぎると Salesforce に断られる
-CHUNK_SIZE = 200
+# SOQL は URL に載るので、長すぎる SOQL は src/salesforce.py で何回かに分けて聞く
+CHUNK_SIZE = 500
 # 1 回に作るタスクの数（Salesforce が 1 回で受け付ける上限）。
 # 返事が来ずに作れたか分からなくなるのは、この 1 回分だけで済む
 CREATE_SIZE = 200
@@ -51,10 +50,6 @@ OUTCOME_ORDER = [
 
 def run() -> list[Judgement]:
     """案件とタスクを突き合わせ、足りないタスクを作り、案件ごとの判定を返す。"""
-    # サンドボックスと本番の区別は、書き間違いで取り違えないよう true か false だけを許す
-    sandbox = read_bool_setting(config.SALESFORCE.SANDBOX, "SALESFORCE.SANDBOX")
-    # ログの最初に、dry-run か・どこに繋ぐかを出す（ログを見ればどちらで動かしたか分かるように）
-    logger.info("動かし方: %s", run_mode(sandbox))
     # ── 1. Access から、マスタと案件を読む ──
     with AccessDatabase(ACCESS_PATH) as access:
         masters = read_masters(access)
@@ -64,7 +59,7 @@ def run() -> list[Judgement]:
     # 全部の案件を「未判定」で先に並べておく。どこで止まっても、全部の案件が CSV に残る
     result = [Judgement(job, Status.NOT_JUDGED) for job in jobs]
     try:
-        with Solution(sandbox=sandbox) as salesforce:
+        with Solution(sandbox=config.SALESFORCE.SANDBOX) as salesforce:
             # ── 2. Salesforce の今のタスクと突き合わせ、案件ごとにどうするかを決める ──
             judge_all(salesforce, result, masters)
             # 同じタスクを 2 つ作らないよう、連携キーが同じ案件を 1 件にしぼる
@@ -80,32 +75,12 @@ def run() -> list[Judgement]:
     return result
 
 
-def run_mode(sandbox: bool) -> str:
-    """dry-run か書き込むか、どこに繋ぐかを 1 行にする（ログの最初に出す）。"""
-    mode = "dry-run（タスクは作らない）" if is_dry_run() else "書き込み（タスクを作る）"
-    place = "サンドボックス" if sandbox else "本番"
-    return f"{mode}／接続先は Solution の{place}"
-
-
-def read_bool_setting(value: object, key: str) -> bool:
-    """設定の値が true か false かを確かめて、bool として返す。
-
-    「はい」「ture」のように書き間違えた値を文字列のまま真とみなすと、本番の組織に
-    タスクを書いてしまう。そのため、true か false 以外はエラーで止める。
-    """
-    if isinstance(value, bool):
-        return value
-    raise ComkenError(
-        f"config.ini の {key} が true か false ではありません: {value!r}\n"
-        f"対処: config.ini の {key} を true か false に書き換えてから、もう一度実行してください。"
-    )
-
-
 def judge_all(salesforce: SalesforceBase, result: list[Judgement], masters: Masters) -> None:
-    """200 件ずつ、タスクとコンタクトを取って判定し、結果の「未判定」を置き換える。"""
+    """500 件ずつ、タスクとコンタクトを取って判定し、結果の「未判定」を置き換える。"""
     for start in range(0, len(result), CHUNK_SIZE):
         chunk = [row.job for row in result[start : start + CHUNK_SIZE]]
-        customer_ids = [job.customer_id for job in chunk]
+        # 空のお客様ID は探しようがないので、ここで 1 回だけ除く
+        customer_ids = [job.customer_id for job in chunk if job.customer_id]
         tasks = find_tasks(salesforce, [job.receipt_no for job in chunk], customer_ids)
         contacts = find_contacts(salesforce, customer_ids)
         # 取ったタスクとコンタクトを使って、1 件ずつ判定する

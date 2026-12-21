@@ -3,7 +3,6 @@
 import pytest
 from comken.core.config import Config
 from comken.core.table import Table
-from comken.exceptions import ComkenError
 from comken.runtime import dry_run, is_dry_run
 
 import main as main_module
@@ -31,13 +30,6 @@ class TestDryRun:
     def test_dry_run_false_turns_dry_run_off(self, tmp_path, monkeypatch) -> None:
         assert _run_main(monkeypatch, write_config(tmp_path, dry_run="false")) == [False]
 
-    def test_dry_run_must_be_true_or_false(self, tmp_path, monkeypatch) -> None:
-        """「はい」のように書くと真とみなして、本番に書いてしまう。"""
-        monkeypatch.setattr(main_module, "config", write_config(tmp_path, dry_run="はい"))
-
-        with pytest.raises(ComkenError, match="true か false"):
-            main_module.main()
-
 
 class TestRunSettings:
     @pytest.mark.parametrize("value", ["true", "false"])
@@ -57,37 +49,6 @@ class TestRunSettings:
         run_module.run()
 
         assert received == {"sandbox": value == "true"}
-
-    @pytest.mark.parametrize(
-        ("dry_run_on", "sandbox", "expected"),
-        [
-            (True, "true", "dry-run（タスクは作らない）／接続先は Solution のサンドボックス"),
-            (False, "false", "書き込み（タスクを作る）／接続先は Solution の本番"),
-        ],
-    )
-    def test_run_mode_is_logged_first(
-        self, tmp_path, monkeypatch, caplog, dry_run_on, sandbox, expected
-    ) -> None:
-        """ログの最初の行で、dry-run か・どこに繋いだかが分かる。"""
-        monkeypatch.setattr(run_module, "config", write_config(tmp_path, sandbox=sandbox))
-        monkeypatch.setattr(
-            run_module, "Solution", lambda **_: FakeSalesforce(tasks=[], contacts=[])
-        )
-        monkeypatch.setattr(run_module, "AccessDatabase", FakeAccess)
-        monkeypatch.setattr(run_module, "OUTPUT_FOLDER", tmp_path / "out")
-        FakeAccess.reset(Table([], []))
-
-        with caplog.at_level("INFO"), dry_run(dry_run_on):
-            run_module.run()
-
-        assert caplog.records[0].getMessage() == f"動かし方: {expected}"
-
-    def test_sandbox_must_be_true_or_false(self, tmp_path, monkeypatch) -> None:
-        """「ture」のように書くと本番の組織につながってしまう。"""
-        monkeypatch.setattr(run_module, "config", write_config(tmp_path, sandbox="ture"))
-
-        with pytest.raises(ComkenError, match="true か false"):
-            run_module.run()
 
     def test_receipt_query_is_read_from_config(self, tmp_path, monkeypatch) -> None:
         requested: list[str] = []

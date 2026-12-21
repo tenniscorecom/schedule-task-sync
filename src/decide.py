@@ -105,12 +105,18 @@ def decide(
     if not job.link_key:
         return Decision(Status.UNKNOWN_RECEIPT_KIND, f"受付区分が「{job.receipt_kind or '空欄'}」")
 
+    # このお客様のコンタクトに紐付いたタスク。お客様ID が空なら、どれがこのお客様のものか
+    # 分からないので無しとする（2・3 の「お客様ID」と 4 の電話コンサルの両方で使う）
+    customer_tasks = (
+        [task for task in tasks if task.customer_id == job.customer_id] if job.customer_id else []
+    )
+
     # ── 2・3. タスクがもうある案件 ──
-    if found := _find_existing(job, tasks):
+    if found := _find_existing(job, tasks, customer_tasks):
         return found
 
     # ── 4. 電話コンサルが対応中か未着手のタスクがある案件 ──
-    if found := _find_consult_task(job, tasks):
+    if found := _find_consult_task(customer_tasks):
         return found
 
     # ── 5・6. タスクは無いが、作らない決まりの案件 ──
@@ -130,14 +136,13 @@ def decide(
     return Decision(Status.TO_CREATE, contact_id=contact_ids[0])
 
 
-def _find_existing(job: Job, tasks: list[Task]) -> Decision | None:
+def _find_existing(job: Job, tasks: list[Task], customer_tasks: list[Task]) -> Decision | None:
     """案件のタスクがもうあれば、その判定を返す。"""
-    # 取ってきたタスクのうち、件名に「日程調整依頼」があるものだけを見る
-    schedule_tasks = [task for task in tasks if SCHEDULE_SUBJECT in task.subject]
-
-    # 1. 連携キー（受付番号 + 受付区分 + 工事）が同じタスクがある
+    # 1. 連携キー（受付番号 + 受付区分 + 工事）が同じ、日程調整依頼のタスクがある
     #    （受付番号が同じでも、回線工事と光テレビは別のタスク）
-    same_job = [task for task in schedule_tasks if task.key == job.link_key]
+    same_job = [
+        task for task in tasks if task.key == job.link_key and SCHEDULE_SUBJECT in task.subject
+    ]
     for task in same_job:
         if task.has_contact:
             return Decision(Status.MATCHED_BY_KEY, task_id=task.task_id)
@@ -145,19 +150,19 @@ def _find_existing(job: Job, tasks: list[Task]) -> Decision | None:
         # 新しく作ると同じ案件のタスクが 2 つになるので、作らずに人に直してもらう
         return Decision(Status.KEY_WITHOUT_CONTACT, task_id=same_job[0].task_id)
 
-    # 2. 連携キーが使えないタスクが、同じお客様のコンタクトに紐付いている
+    # 2. 連携キーが使えない日程調整依頼のタスクが、同じお客様のコンタクトに紐付いている
     #    （連携キーが正しく入ったタスクは別の案件のものなので数えない）
-    customer_tasks = [
+    unlinked = [
         task
-        for task in schedule_tasks
-        if job.customer_id and task.key in INVALID_KEYS and task.customer_id == job.customer_id
+        for task in customer_tasks
+        if task.key in INVALID_KEYS and SCHEDULE_SUBJECT in task.subject
     ]
     # 件名の言葉が同じ工事なら、この案件のタスクとみなす
-    for task in customer_tasks:
+    for task in unlinked:
         if SUBJECT_WORDS[job.work_type] in task.subject:
             return Decision(Status.MATCHED_BY_CUSTOMER, task_id=task.task_id)
     # 件名に「回線」も「光テレビ」も無いタスク
-    for task in customer_tasks:
+    for task in unlinked:
         if not any(word in task.subject for word in SUBJECT_WORDS.values()):
             # この案件のタスクかもしれないので、作らずに人に確かめてもらう
             return Decision(Status.UNCLEAR_SUBJECT, f"件名「{task.subject}」", task.task_id)
@@ -165,21 +170,14 @@ def _find_existing(job: Job, tasks: list[Task]) -> Decision | None:
     return None
 
 
-def _find_consult_task(job: Job, tasks: list[Task]) -> Decision | None:
-    """電話コンサルが対応中か未着手のタスクがあれば、その判定を返す。
+def _find_consult_task(customer_tasks: list[Task]) -> Decision | None:
+    """このお客様に、電話コンサルが対応中か未着手のタスクがあれば、その判定を返す。
 
     電話コンサルが動いている間はアポを受け付けないため、日程調整依頼は作らない。
     連携キーは見ない（電話コンサルのタスクの連携キーに何が入っているか分からないため）。
     """
-    # お客様ID が空だと、どのタスクがこのお客様のものか分からないので、ここでは止めない
-    if not job.customer_id:
-        return None
-    for task in tasks:
-        if task.customer_id != job.customer_id:
-            continue
-        if CONSULT_SUBJECT not in task.subject:
-            continue
-        if task.status not in CONSULT_ACTIVE_STATUSES:
+    for task in customer_tasks:
+        if CONSULT_SUBJECT not in task.subject or task.status not in CONSULT_ACTIVE_STATUSES:
             continue
         return Decision(
             Status.CONSULT_ACTIVE,

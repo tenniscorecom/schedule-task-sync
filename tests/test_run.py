@@ -17,6 +17,7 @@ from comken.exceptions import SalesforceError, SalesforceRequestError
 import src.decide as decide_module
 import src.new_task as new_task_module
 import src.run as run_module
+import src.salesforce as salesforce_module
 from src.constants import (
     COL_OLD_NEW,
     COL_RECEIPT_KIND,
@@ -233,6 +234,18 @@ class TestConsultTask:
 
         assert _status(result, "0123456789") == Status.CONSULT_ACTIVE
         assert salesforce.inserted == []
+
+    def test_empty_customer_id_does_not_match_task_without_contact(self, setup) -> None:
+        """お客様ID が空の案件を、コンタクトの無いタスク（カスタマーコードも空）と取り違えない。"""
+        salesforce = FakeSalesforce(
+            tasks=[
+                task("T1", "012345678902", "", subject="電話コンサル", contact="", status="対応中")
+            ],
+            contacts=[],
+        )
+        result = setup([job("0123456789", "")], salesforce)
+
+        assert _status(result, "0123456789") == Status.NO_CONTACT
 
     def test_consult_not_started_is_not_created(self, setup) -> None:
         salesforce = FakeSalesforce(
@@ -562,7 +575,17 @@ class TestQueries:
         salesforce = FakeSalesforce(tasks=[], contacts=[])
         setup([job(f"000000000{index}", f"C{index}") for index in range(5)], salesforce)
 
-        assert len([soql for soql in salesforce.soqls if f"FROM {TASK_OBJECT}" in soql]) == 3
+        # 案件 2 件ずつ 3 回。1 回ごとに、受付番号の SOQL とお客様ID の SOQL の 2 つ
+        assert len([soql for soql in salesforce.soqls if f"FROM {TASK_OBJECT}" in soql]) == 6
+
+    def test_receipt_numbers_are_split_to_keep_soql_short(self, setup, monkeypatch) -> None:
+        """受付番号は LIKE_BATCH_SIZE 個ずつ別の SOQL にする（URL が長すぎて断られないように）。"""
+        monkeypatch.setattr(salesforce_module, "LIKE_BATCH_SIZE", 2)
+        salesforce = FakeSalesforce(tasks=[], contacts=[])
+        setup([job(f"000000000{index}", f"C{index}") for index in range(5)], salesforce)
+
+        like_soqls = [soql for soql in salesforce.soqls if "LIKE" in soql]
+        assert [soql.count("LIKE") for soql in like_soqls] == [2, 2, 1]
 
     def test_quote_in_customer_id_is_escaped(self, setup) -> None:
         salesforce = FakeSalesforce(tasks=[], contacts=[])
