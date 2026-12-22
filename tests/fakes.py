@@ -226,6 +226,7 @@ def write_config(
     excel_path: str = "./salesforce.xlsx",
     receipt_query: str = RECEIPT_QUERY,
     created_days: str = "30",
+    record_type_id: str = "RT1",
     new_subject: str = "{日程調整}（{工事}）",
 ) -> Config:
     """テスト用の config.ini を書いて、読み込んだ Config を返す。
@@ -256,7 +257,12 @@ def write_config(
         "LINE = 回線\n"
         "TV = 光テレビ\n"
         "CONSULT = 電話コンサル\n"
-        f"NEW = {new_subject}\n",
+        f"NEW = {new_subject}\n"
+        "\n"
+        "[NEW_TASK]\n"
+        f"RECORD_TYPE_ID = {record_type_id}\n"
+        "WORK_CONTENTS_LINE = 作業内容1\n"
+        "WORK_CONTENTS_TV = 作業内容2\n",
         encoding="utf-8",
     )
     return Config(path)

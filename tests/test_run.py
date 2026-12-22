@@ -27,13 +27,18 @@ from src.result_list import Judgement
 from src.run import run
 from src.salesforce import (
     CUSTOMER_CODE,
+    TASK_APPOINT_STATUS,
     TASK_BODY,
     TASK_CONTACT,
     TASK_KEY,
     TASK_OBJECT,
     TASK_OWNER,
+    TASK_PRIORITY,
+    TASK_RECORD_TYPE,
+    TASK_STATUS,
     TASK_SUBJECT,
     TASK_WORK_COMPANY,
+    TASK_WORK_CONTENTS,
 )
 from tests.fakes import (
     RECEIPT_QUERY,
@@ -369,14 +374,29 @@ class TestCreateTask:
                     TASK_SUBJECT: "日程調整依頼（回線）",
                     TASK_KEY: "012345678901",
                     TASK_CONTACT: "CON1",
-                    TASK_BODY: "1月16日以降にアポを取ってください。",
+                    TASK_BODY: "2027/01/16以降にアポを取ってください。",
                     TASK_WORK_COMPANY: "WC1",
                     TASK_OWNER: "USER1",
+                    TASK_STATUS: "未着手",
+                    TASK_PRIORITY: "至急",
+                    TASK_APPOINT_STATUS: "アポ未",
+                    TASK_RECORD_TYPE: "RT1",
+                    TASK_WORK_CONTENTS: "作業内容1",
                 },
             )
         ]
         assert result[0].status == Status.CREATED
         assert result[0].task_id == "NEW1"
+
+    def test_work_contents_differ_by_work_type(self, setup) -> None:
+        """作業内容の ID は、回線工事と光テレビで config.ini の別の値を入れる。"""
+        salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
+        setup([job("0123456789", "C1", 光テレビ要否="要")], salesforce)
+
+        assert [record[TASK_WORK_CONTENTS] for _, record in salesforce.inserted] == [
+            "作業内容1",
+            "作業内容2",
+        ]
 
     def test_blank_team_is_filled_from_route(self, setup) -> None:
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
@@ -407,7 +427,7 @@ class TestCreateTask:
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
         setup([job("0123456789", "C1")], salesforce)
 
-        assert salesforce.inserted[0][1][TASK_BODY].startswith("2月1日以降")
+        assert salesforce.inserted[0][1][TASK_BODY].startswith("2027/02/01以降")
 
     def test_no_or_many_contacts_are_not_created(self, setup) -> None:
         salesforce = FakeSalesforce(
@@ -646,7 +666,9 @@ def test_api_names_are_written_only_in_salesforce() -> None:
     """API 名を直すのは src/salesforce.py の先頭だけでよい（ほかのファイルに書いていない）。"""
     src = Path(run_module.__file__).parent
     names = set(
-        re.findall(r'"(\w+__c|OwnerId)"', (src / "salesforce.py").read_text(encoding="utf-8"))
+        re.findall(
+            r'"(\w+__c|OwnerId|RecordTypeId)"', (src / "salesforce.py").read_text(encoding="utf-8")
+        )
     )
     assert names
     for path in src.glob("*.py"):
@@ -703,6 +725,15 @@ class TestStopsBeforeReadingAccess:
         monkeypatch.setattr(run_module, "Solution", fail_login)
 
         with pytest.raises(SalesforceError, match="ログイン"):
+            run()
+
+    def test_empty_record_type_id_stops_first(self, setup, tmp_path, monkeypatch) -> None:
+        monkeypatch.setattr(
+            run_module, "config", write_config(tmp_path, name="ids.ini", record_type_id="")
+        )
+        self._access_must_not_open(monkeypatch)
+
+        with pytest.raises(ComkenError, match="RECORD_TYPE_ID"):
             run()
 
     def test_bad_excel_stops_first(self, setup, tmp_path, monkeypatch) -> None:

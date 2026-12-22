@@ -20,6 +20,11 @@ TASK_OWNER = "OwnerId"
 # タスクの状況（対応中・未着手など）。社内で確かめた名前（2026-12-21）
 TASK_STATUS = "Status__c"
 TASK_CREATED = "CreatedDate"  # 作成日時
+# 作るタスクだけに入れる項目
+TASK_PRIORITY = "Priority__c"  # プライオリティ
+TASK_APPOINT_STATUS = "AppointStatus__c"  # アポイントステータス
+TASK_WORK_CONTENTS = "WorkContents__c"  # 作業内容
+TASK_RECORD_TYPE = "RecordTypeId"  # レコードタイプ
 # カスタマーコード（お客様ID）。タスク2 とコンタクトの両方に、同じ名前の項目がある。
 # タスクのお客様ID はタスク自身のこの項目で見る（紐付いたコンタクトの値は使わない）
 CUSTOMER_CODE = "CustomerCode__c"

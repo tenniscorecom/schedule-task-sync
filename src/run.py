@@ -32,7 +32,7 @@ from comken.toolbox.salesforce.sites import Solution
 from src.access import Job, Masters, read_masters, to_jobs
 from src.decide import Outcome, Status, Subjects, decide, read_subjects
 from src.excel_source import ExcelSource
-from src.new_task import MissingMasterError, build_task
+from src.new_task import MissingMasterError, NewTaskIds, build_task, read_new_task_ids
 from src.result_list import Judgement, write_import_list, write_result_list
 from src.salesforce import TASK_OBJECT, Task, find_contacts, find_tasks
 
@@ -69,6 +69,7 @@ def run() -> list[Judgement]:
     # ── 0. 止まる原因は、Access を読む前にまとめて確かめる ──
     # （設定の書き方・出力先・Excel の中身・Salesforce へのログイン。途中で止まると読み直しになる）
     subjects = read_subjects(config.SUBJECT)
+    ids = read_new_task_ids(config.NEW_TASK)
     created_days = read_created_days(config.SALESFORCE.TASK_CREATED_DAYS)
     # 出力先は最後に使うので、先に作っておく（作れない場所なら、ここで止まる）
     config.RESULT.OUTPUT_FOLDER.mkdir(parents=True, exist_ok=True)
@@ -95,7 +96,7 @@ def run() -> list[Judgement]:
         result = [Judgement(job, Status.NOT_JUDGED) for job in jobs]
         try:
             # ── 2. 今のタスクと突き合わせ、案件ごとにどうするかを決める ──
-            judge_all(read_tasks, read_contacts, result, masters, subjects)
+            judge_all(read_tasks, read_contacts, result, masters, subjects, ids)
             # 同じタスクを 2 つ作らないよう、連携キーが同じ案件を 1 件にしぼる
             mark_same_keys(result)
             # ── 3. 「作成対象」になった案件のタスクを作る ──
@@ -120,6 +121,7 @@ def judge_all(
     result: list[Judgement],
     masters: Masters,
     subjects: Subjects,
+    ids: NewTaskIds,
 ) -> None:
     """500 件ずつ、タスクとコンタクトを取って判定し、結果の「未判定」を置き換える。"""
     for start in range(0, len(result), CHUNK_SIZE):
@@ -130,7 +132,7 @@ def judge_all(
         contacts = read_contacts(customer_ids)
         # 取ったタスクとコンタクトを使って、1 件ずつ判定する
         result[start : start + CHUNK_SIZE] = [
-            judge(job, tasks, contacts, masters, subjects) for job in chunk
+            judge(job, tasks, contacts, masters, subjects, ids) for job in chunk
         ]
 
 
@@ -140,6 +142,7 @@ def judge(
     contacts: dict[str, list[str]],
     masters: Masters,
     subjects: Subjects,
+    ids: NewTaskIds,
 ) -> Judgement:
     """案件 1 件を判定し、作るならタスクの中身まで組み立てる。"""
     decision = decide(job, tasks, contacts, masters, subjects)
@@ -148,7 +151,7 @@ def judge(
         return Judgement(job, decision.status, decision.reason, decision.task_id)
     # 作る案件は、タスクに入れる中身をここで組み立てておく（まだ送らない）
     try:
-        record = build_task(job, decision.contact_id, masters, subjects)
+        record = build_task(job, decision.contact_id, masters, subjects, ids)
     except MissingMasterError as error:
         # 会社や施工班がマスタに無いと中身を決められないので、作らずに理由を残す
         return Judgement(job, Status.NO_MASTER, str(error))
@@ -156,7 +159,7 @@ def judge(
 
 
 def mark_same_keys(result: list[Judgement]) -> None:
-    """連携キーが同じ案件（お客様ID か新旧区分コードだけが違う）は、先の 1 件だけを作る。"""
+    """連携キーが同じ案件（お客様ID だけが違う）は、先の 1 件だけを作る。"""
     # ここまでに「作る」と決めた案件の連携キー
     link_keys: set[str] = set()
     for row in result:
