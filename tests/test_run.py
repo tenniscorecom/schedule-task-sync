@@ -661,6 +661,41 @@ class TestSubjectSettings:
         assert salesforce.inserted == []
 
 
+class TestStopsBeforeReadingAccess:
+    """止まる原因は、Access を読む前に確かめる（読み終わってから止まると、やり直しになる）。"""
+
+    def _access_must_not_open(self, monkeypatch) -> None:
+        def fail(_path):
+            raise AssertionError("止まる原因があるのに Access を開いた")
+
+        monkeypatch.setattr(run_module, "AccessDatabase", fail)
+
+    def test_salesforce_login_failure_stops_first(self, setup, monkeypatch) -> None:
+        self._access_must_not_open(monkeypatch)
+
+        def fail_login(**_):
+            raise SalesforceError("ログインできませんでした")
+
+        monkeypatch.setattr(run_module, "Solution", fail_login)
+
+        with pytest.raises(SalesforceError, match="ログイン"):
+            run()
+
+    def test_bad_excel_stops_first(self, setup, tmp_path, monkeypatch) -> None:
+        path = write_salesforce_excel(
+            tmp_path / "salesforce.xlsx", [], [], task_columns=["Id", "LinkKey__c"]
+        )
+        monkeypatch.setattr(
+            run_module,
+            "config",
+            write_config(tmp_path, name="excel.ini", read_from_excel="true", excel_path=str(path)),
+        )
+        self._access_must_not_open(monkeypatch)
+
+        with pytest.raises(ComkenError, match="見出しがありません"):
+            run()
+
+
 class TestCreatedDays:
     """作成日が TASK_CREATED_DAYS 日より前のタスクは、無いものとして扱う。"""
 

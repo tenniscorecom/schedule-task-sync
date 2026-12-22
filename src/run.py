@@ -1,5 +1,6 @@
 """案件に日程調整依頼タスク（タスク2）が無ければ作る。全体の流れ。
 
+0. 止まる原因（設定・出力先・Excel の中身・Salesforce へのログイン）を、先にまとめて確かめる
 1. Access から案件とマスタを読み、全部の案件を「未判定」として結果に並べる
    （光テレビも要る行は、回線工事と光テレビの 2 件になる）
 2. 案件 500 件ずつ、そのタスクとコンタクトを Salesforce から取り、案件ごとに判定する
@@ -12,6 +13,7 @@ import datetime as dt
 import logging
 from collections import Counter
 from collections.abc import Callable
+from contextlib import ExitStack
 from functools import partial
 
 from comken import config
@@ -64,45 +66,49 @@ def read_created_days(value: object) -> int:
 
 def run() -> list[Judgement]:
     """案件とタスクを突き合わせ、足りないタスクを作り、案件ごとの判定を返す。"""
-    # ── 1. Access から、マスタと案件を読む ──
-    # 件名の言葉は先に読む（書き方が違えば、Access や Salesforce に繋ぐ前に止まる）
+    # ── 0. 止まる原因は、Access を読む前にまとめて確かめる ──
+    # （設定の書き方・出力先・Excel の中身・Salesforce へのログイン。途中で止まると読み直しになる）
     subjects = read_subjects(config.SUBJECT)
     created_days = read_created_days(config.SALESFORCE.TASK_CREATED_DAYS)
-    with AccessDatabase(config.ACCESS.DATABASE_PATH) as access:
-        masters = read_masters(access)
-        # 案件もマスタも Access から読む（マスタが Access にあるので、案件も Access 経由にする）
-        jobs = to_jobs(access.read_table(config.ACCESS.RECEIPT_QUERY), masters)
-
-    # 全部の案件を「未判定」で先に並べておく。どこで止まっても、全部の案件が CSV に残る
-    result = [Judgement(job, Status.NOT_JUDGED) for job in jobs]
-    try:
+    # 出力先は最後に使うので、先に作っておく（作れない場所なら、ここで止まる）
+    config.RESULT.OUTPUT_FOLDER.mkdir(parents=True, exist_ok=True)
+    with ExitStack() as stack:
+        salesforce: SalesforceBase | None = None
         if config.SALESFORCE.READ_FROM_EXCEL:
             # 本番の API がまだ使えない間: Salesforce に繋がず、Excel から読む
             created_since = today() - dt.timedelta(days=created_days)
             source = ExcelSource(config.SALESFORCE.EXCEL_PATH, created_since)
-            judge_all(source.find_tasks, source.find_contacts, result, masters, subjects)
-            mark_same_keys(result)
-            # 作るタスクは送らずに、Salesforce の Web 画面から取り込む CSV に書く
-            if path := write_import_list(result, config.RESULT.OUTPUT_FOLDER):
-                logger.info("Web から取り込むタスクの CSV を書きました: %s", path)
+            read_tasks, read_contacts = source.find_tasks, source.find_contacts
         else:
-            with Solution(sandbox=config.SALESFORCE.SANDBOX) as salesforce:
-                # ── 2. Salesforce の今のタスクと突き合わせ、案件ごとにどうするかを決める ──
-                judge_all(
-                    partial(find_tasks, salesforce, created_days=created_days),
-                    partial(find_contacts, salesforce),
-                    result,
-                    masters,
-                    subjects,
-                )
-                # 同じタスクを 2 つ作らないよう、連携キーが同じ案件を 1 件にしぼる
-                mark_same_keys(result)
-                # ── 3. 「作成対象」になった案件のタスクを作る ──
+            # ここでログインする（認証情報が無い・違うなら、ここで止まる）
+            salesforce = stack.enter_context(Solution(sandbox=config.SALESFORCE.SANDBOX))
+            read_tasks = partial(find_tasks, salesforce, created_days=created_days)
+            read_contacts = partial(find_contacts, salesforce)
+
+        # ── 1. Access から、マスタと案件を読む ──
+        with AccessDatabase(config.ACCESS.DATABASE_PATH) as access:
+            masters = read_masters(access)
+            # 案件もマスタも Access から読む（マスタが Access にあるので、案件も Access 経由にする）
+            jobs = to_jobs(access.read_table(config.ACCESS.RECEIPT_QUERY), masters)
+
+        # 全部の案件を「未判定」で先に並べておく。どこで止まっても、全部の案件が CSV に残る
+        result = [Judgement(job, Status.NOT_JUDGED) for job in jobs]
+        try:
+            # ── 2. 今のタスクと突き合わせ、案件ごとにどうするかを決める ──
+            judge_all(read_tasks, read_contacts, result, masters, subjects)
+            # 同じタスクを 2 つ作らないよう、連携キーが同じ案件を 1 件にしぼる
+            mark_same_keys(result)
+            # ── 3. 「作成対象」になった案件のタスクを作る ──
+            if salesforce is None:
+                # Excel から読んだときは送らずに、Salesforce の Web 画面から取り込む CSV に書く
+                if path := write_import_list(result, config.RESULT.OUTPUT_FOLDER):
+                    logger.info("Web から取り込むタスクの CSV を書きました: %s", path)
+            else:
                 create_tasks(salesforce, result)
-    except BaseException:
-        # 途中で止まった（Ctrl+C も含む）。そこまでの結果を残してから、元のエラーで止まる
-        _report_on_error(result)
-        raise
+        except BaseException:
+            # 途中で止まった（Ctrl+C も含む）。そこまでの結果を残してから、元のエラーで止まる
+            _report_on_error(result)
+            raise
     # ── 4. 結果をログと CSV に出す ──
     report(result)
     return result
