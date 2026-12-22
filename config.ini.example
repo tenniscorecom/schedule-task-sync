@@ -49,3 +49,5 @@ RECORD_TYPE_ID =
 ; 作業内容の内部 ID（回線工事・光テレビ）
 WORK_CONTENTS_LINE =
 WORK_CONTENTS_TV =
+; 本文「アポを yyyy/mm/dd 以降でお願いします。」の後ろに付ける文。要らなければ空にする
+BODY_EXTRA = 5日開けて下さい。

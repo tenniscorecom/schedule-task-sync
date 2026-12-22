@@ -374,7 +374,7 @@ class TestCreateTask:
                     TASK_SUBJECT: "日程調整依頼（回線）",
                     TASK_KEY: "012345678901",
                     TASK_CONTACT: "CON1",
-                    TASK_BODY: "2027/01/16以降にアポを取ってください。",
+                    TASK_BODY: "アポを2027/01/16以降でお願いします。",
                     TASK_WORK_COMPANY: "WC1",
                     TASK_OWNER: "USER1",
                     TASK_STATUS: "未着手",
@@ -387,6 +387,19 @@ class TestCreateTask:
         ]
         assert result[0].status == Status.CREATED
         assert result[0].task_id == "NEW1"
+
+    def test_body_extra_follows_config(self, setup, tmp_path, monkeypatch) -> None:
+        monkeypatch.setattr(
+            run_module,
+            "config",
+            write_config(tmp_path, name="extra.ini", body_extra="5日開けて下さい。"),
+        )
+        salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
+        setup([job("0123456789", "C1")], salesforce)
+
+        assert salesforce.inserted[0][1][TASK_BODY] == (
+            "アポを2027/01/16以降でお願いします。5日開けて下さい。"
+        )
 
     def test_work_contents_differ_by_work_type(self, setup) -> None:
         """作業内容の ID は、回線工事と光テレビで config.ini の別の値を入れる。"""
@@ -427,7 +440,7 @@ class TestCreateTask:
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
         setup([job("0123456789", "C1")], salesforce)
 
-        assert salesforce.inserted[0][1][TASK_BODY].startswith("2027/02/01以降")
+        assert salesforce.inserted[0][1][TASK_BODY].startswith("アポを2027/02/01以降")
 
     def test_no_or_many_contacts_are_not_created(self, setup) -> None:
         salesforce = FakeSalesforce(

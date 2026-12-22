@@ -227,6 +227,7 @@ def write_config(
     receipt_query: str = RECEIPT_QUERY,
     created_days: str = "30",
     record_type_id: str = "RT1",
+    body_extra: str = "",
     new_subject: str = "{日程調整}（{工事}）",
 ) -> Config:
     """テスト用の config.ini を書いて、読み込んだ Config を返す。
@@ -262,7 +263,8 @@ def write_config(
         "[NEW_TASK]\n"
         f"RECORD_TYPE_ID = {record_type_id}\n"
         "WORK_CONTENTS_LINE = 作業内容1\n"
-        "WORK_CONTENTS_TV = 作業内容2\n",
+        "WORK_CONTENTS_TV = 作業内容2\n"
+        f"BODY_EXTRA = {body_extra}\n",
         encoding="utf-8",
     )
     return Config(path)
