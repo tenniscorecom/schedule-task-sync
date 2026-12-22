@@ -4,12 +4,14 @@
 （分割・引用符）も一緒に確かめられる。API 名は src/salesforce.py から読む。
 """
 
+import datetime as dt
 import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, ClassVar
 
 from comken.core.config import Config
+from comken.core.dates import today
 from comken.core.table import Table
 from comken.exceptions import (
     SalesforceError,
@@ -30,6 +32,7 @@ from src.access import (
 from src.salesforce import (
     CONTACT_CUSTOMER_CODE,
     TASK_CONTACT,
+    TASK_CREATED,
     TASK_CUSTOMER_CODE,
     TASK_KEY,
     TASK_OBJECT,
@@ -92,7 +95,7 @@ class FakeSalesforce:
         # 件名の条件が SOQL に無ければ絞らない（条件の書き忘れをテストで見つけるため）
         is_subject_filtered = f"{TASK_SUBJECT} LIKE '%{SUBJECT}%'" in soql
         prefixes = re.findall(rf"{TASK_KEY} LIKE '(\d+)%'", soql)
-        for task in self.tasks:
+        for task in _recent_tasks(self.tasks, soql):
             if is_subject_filtered and SUBJECT not in task["Subject"]:
                 continue
             by_key = any(task["Key"].startswith(prefix) for prefix in prefixes)
@@ -153,6 +156,14 @@ class FakeSalesforce:
         return record_ids
 
 
+def _recent_tasks(tasks: list[dict[str, str]], soql: str) -> list[dict[str, str]]:
+    """SOQL の作成日の条件（LAST_N_DAYS）に入るタスク。条件が無ければ止める（書き忘れ検出）。"""
+    days = re.search(rf"{TASK_CREATED} = LAST_N_DAYS:(\d+) AND ", soql)
+    assert days, "SOQL に作成日の条件がありません"
+    since = today() - dt.timedelta(days=int(days.group(1)))
+    return [task for task in tasks if dt.date.fromisoformat(task["Created"][:10]) >= since]
+
+
 def task(
     task_id: str,
     key: str,
@@ -160,8 +171,12 @@ def task(
     subject: str = SUBJECT,
     contact: str = "CON9",
     status: str = "",
+    created: str = "",
 ) -> dict[str, str]:
-    """偽の Salesforce に置くタスク。contact を空にすると、コンタクトが紐付いていないタスク。"""
+    """偽の Salesforce に置くタスク。contact を空にすると、コンタクトが紐付いていないタスク。
+
+    created（作成日時）を省くと今日に作ったタスク。
+    """
     return {
         "Id": task_id,
         "Subject": subject,
@@ -169,6 +184,7 @@ def task(
         "Contact": contact,
         "CustomerCode": customer if contact else "",
         "Status": status,
+        "Created": created or today().isoformat() + "T00:00:00.000Z",
     }
 
 
@@ -202,6 +218,7 @@ def write_config(
     read_from_excel: str = "false",
     excel_path: str = "./salesforce.xlsx",
     receipt_query: str = RECEIPT_QUERY,
+    created_days: str = "30",
     new_subject: str = "{日程調整}（{工事}）",
 ) -> Config:
     """テスト用の config.ini を書いて、読み込んだ Config を返す。
@@ -218,6 +235,7 @@ def write_config(
         f"SANDBOX = {sandbox}\n"
         f"READ_FROM_EXCEL = {read_from_excel}\n"
         f"EXCEL_PATH = {excel_path}\n"
+        f"TASK_CREATED_DAYS = {created_days}\n"
         "\n"
         "[ACCESS]\n"
         "DATABASE_PATH = ./受付.accdb\n"
@@ -296,6 +314,7 @@ def write_salesforce_excel(
         TASK_STATUS: "Status",
         TASK_CONTACT: "Contact",
         TASK_CUSTOMER_CODE: "CustomerCode",
+        TASK_CREATED: "Created",
     }
     contact_keys = {"Id": "Id", CONTACT_CUSTOMER_CODE: "CustomerCode"}
     book = Workbook()

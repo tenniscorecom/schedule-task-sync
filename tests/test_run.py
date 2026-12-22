@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from comken import dry_run
 from comken.core.config import Config
+from comken.core.dates import today
 from comken.core.table import Table
 from comken.exceptions import ComkenError, SalesforceError, SalesforceInsertStoppedError
 from comken.toolbox.csv import CSV
@@ -660,6 +661,31 @@ class TestSubjectSettings:
         assert salesforce.inserted == []
 
 
+class TestCreatedDays:
+    """作成日が TASK_CREATED_DAYS 日より前のタスクは、無いものとして扱う。"""
+
+    def test_old_task_is_ignored_and_created_again(self, setup) -> None:
+        old = (today() - dt.timedelta(days=31)).isoformat()
+        salesforce = FakeSalesforce(
+            tasks=[task("T1", "012345678901", "C1", created=old)], contacts=[CON1]
+        )
+
+        result = setup([job("0123456789", "C1")], salesforce)
+
+        assert _status(result, "0123456789") == Status.CREATED
+
+    @pytest.mark.parametrize("value", ["0", "abc", "true"])
+    def test_bad_days_stops(self, setup, tmp_path, monkeypatch, value) -> None:
+        monkeypatch.setattr(
+            run_module, "config", write_config(tmp_path, name="days.ini", created_days=value)
+        )
+        salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
+
+        with pytest.raises(ComkenError, match="TASK_CREATED_DAYS"):
+            setup([job("0123456789", "C1")], salesforce)
+        assert salesforce.inserted == []
+
+
 class TestReadFromExcel:
     """本番の API がまだ使えない間は、Excel から読み、作るタスクは取り込み用の CSV に書く。"""
 
@@ -700,6 +726,20 @@ class TestReadFromExcel:
         # Salesforce には繋がない（聞かない・作らない）
         assert salesforce.soqls == []
         assert salesforce.inserted == []
+
+    def test_old_task_in_excel_is_ignored(self, setup, tmp_path, monkeypatch) -> None:
+        """Excel から読むときも、作成日が TASK_CREATED_DAYS 日より前のタスクは見ない。"""
+        old = (today() - dt.timedelta(days=31)).isoformat() + "T03:00:00.000Z"
+        self._use_excel(
+            tmp_path,
+            monkeypatch,
+            tasks=[task("T1", "012345678901", "C1", created=old)],
+            contacts=[CON1],
+        )
+
+        result = setup([job("0123456789", "C1")], FakeSalesforce(tasks=[], contacts=[]))
+
+        assert _status(result, "0123456789") == Status.TO_CREATE
 
     def test_tasks_to_create_are_written_for_web_import(self, setup, tmp_path, monkeypatch) -> None:
         self._use_excel(tmp_path, monkeypatch, tasks=[], contacts=[CON1])

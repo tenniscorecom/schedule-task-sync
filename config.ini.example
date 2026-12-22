@@ -17,6 +17,8 @@ SANDBOX = true
 READ_FROM_EXCEL = false
 ; タスク2・コンタクトを貼った Excel。テーブル「タスク」「コンタクト」、見出しは API 名
 EXCEL_PATH = ./salesforce.xlsx
+; 作成日がこの日数前から今日までのタスクだけを見る（それより古いタスクは無いものとして扱う）
+TASK_CREATED_DAYS = 30
 
 [ACCESS]
 ; 案件とマスタが入っている Access（例: C:\作業\受付.accdb）

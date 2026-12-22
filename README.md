@@ -89,6 +89,7 @@ CSV を Excel でダブルクリックして開くと、お客様ID・受付番�
 ## 判定
 
 案件 1 件ごとに、上から順に調べます。タスクは件名に「日程調整依頼」を含むものだけを見ます。
+また、作成日が 30 日前（`config.ini` の `SALESFORCE.TASK_CREATED_DAYS`）から今日までのタスクだけを見ます。それより古いタスクは無いものとして扱うので、同じ案件でもタスクを作ります。
 
 | 順 | 条件 | 判定 | 結果 |
 |---|---|---|---|
@@ -131,6 +132,7 @@ CSV を Excel でダブルクリックして開くと、お客様ID・受付番�
 | dry-run を外す | `config.ini` の `RUN.DRY_RUN` |
 | 本番の組織につなぐ | `config.ini` の `SALESFORCE.SANDBOX` |
 | API を使わず Excel から読む（本番の API が使えない間だけ） | `config.ini` の `SALESFORCE.READ_FROM_EXCEL`・`EXCEL_PATH`（下の「API が使えない間」） |
+| 何日前に作られたタスクまで見るか（既定 30 日） | `config.ini` の `SALESFORCE.TASK_CREATED_DAYS` |
 | Access の場所・案件を読むクエリの名前 | `config.ini` の `ACCESS.DATABASE_PATH`・`ACCESS.RECEIPT_QUERY` |
 | 結果の CSV の出力先 | `config.ini` の `RESULT.OUTPUT_FOLDER` |
 | 件名の言葉（日程調整依頼・回線・光テレビ・電話コンサル）と作る件名の形 | `config.ini` の `[SUBJECT]` |
@@ -150,7 +152,7 @@ CSV を Excel でダブルクリックして開くと、お客様ID・受付番�
 `config.ini` の `READ_FROM_EXCEL` を `false` に戻すだけで、いつもの形（API で読んで作る）に戻ります。
 
 1. Salesforce からタスク2・コンタクトを書き出し、1 つの Excel に貼る
-   - テーブル「タスク」: 見出しは `Id`・`LinkKey__c`・`Subject__c`・`Status__c`・`Contact__c`・`Contact__r.CustomerCode__c`
+   - テーブル「タスク」: 見出しは `Id`・`LinkKey__c`・`Subject__c`・`Status__c`・`Contact__c`・`Contact__r.CustomerCode__c`・`CreatedDate`（作成日で API と同じく絞る）
    - テーブル「コンタクト」: 見出しは `Id`・`CustomerCode__c`
    - テーブル名・見出しは `src/excel_source.py` の先頭にある。レポートの見出し（項目の表示名）で貼るなら、そこを直す
 2. `config.ini` の `READ_FROM_EXCEL = true`、`EXCEL_PATH` にその Excel を書いて実行する

@@ -18,6 +18,7 @@ TASK_WORK_COMPANY = "WorkCompany__c"
 TASK_OWNER = "OwnerId"
 # タスクの状況（対応中・未着手など）。社内で確かめた名前（2026-12-21）
 TASK_STATUS = "Status__c"
+TASK_CREATED = "CreatedDate"  # 作成日時
 CONTACT_CUSTOMER_CODE = "CustomerCode__c"
 # タスクから紐付いたコンタクトのカスタマーコードをたどる名前（参照項目の __c を __r にする）
 TASK_CUSTOMER_CODE = f"{TASK_CONTACT.removesuffix('__c')}__r.{CONTACT_CUSTOMER_CODE}"
@@ -40,11 +41,17 @@ class Task:
 
 
 def find_tasks(
-    salesforce: SalesforceBase, receipt_nos: Iterable[str], customer_ids: list[str]
+    salesforce: SalesforceBase,
+    receipt_nos: Iterable[str],
+    customer_ids: list[str],
+    *,
+    created_days: int,
 ) -> list[Task]:
     """連携キーが受付番号で始まるか、コンタクトがお客様ID のタスクを、件名を問わず取る。
 
-    ``customer_ids`` は空でないお客様ID（空を除くのは呼ぶ側で 1 回だけ）。
+    見るのは、作成日が ``created_days`` 日前から今日までのタスクだけ（config.ini の
+    [SALESFORCE] TASK_CREATED_DAYS）。``customer_ids`` は空でないお客様ID
+    （空を除くのは呼ぶ側で 1 回だけ）。
     """
     # 受付番号は数字10桁（それ以外の案件は decide で要確認にして作らない）。LIKE に入れると _ などが
     # ワイルドカードとして働くので、数字10桁だけを並べる）
@@ -66,7 +73,7 @@ def find_tasks(
         for row in salesforce.query_rows(f"""
 SELECT Id, {TASK_KEY}, {TASK_SUBJECT}, {TASK_STATUS}, {TASK_CONTACT}, {TASK_CUSTOMER_CODE}
 FROM {TASK_OBJECT}
-WHERE {where}
+WHERE {TASK_CREATED} = LAST_N_DAYS:{created_days} AND ({where})
 """):
             rows[str(row["Id"])] = row
     return [

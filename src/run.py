@@ -8,13 +8,16 @@
 4. 結果ごとの件数をログに出し、全部の案件の結果を CSV に書く（途中で止まっても書く）
 """
 
+import datetime as dt
 import logging
 from collections import Counter
 from collections.abc import Callable
 from functools import partial
 
 from comken import config
+from comken.core.dates import today
 from comken.exceptions import (
+    ComkenError,
     SalesforceInsertError,
     SalesforceInsertStoppedError,
     SalesforceRequestError,
@@ -48,11 +51,23 @@ OUTCOME_ORDER = [
 ]
 
 
+def read_created_days(value: object) -> int:
+    """config.ini の [SALESFORCE] TASK_CREATED_DAYS（何日前に作ったタスクまで見るか）を確かめる。"""
+    # bool は int の仲間なので先に外す（true と書いても 1 日として動かないように）
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ComkenError(
+            f"config.ini の [SALESFORCE] TASK_CREATED_DAYS が 1 以上の数ではありません: {value!r}\n"
+            "対処: 何日前に作られたタスクまで見るかを、数で書いてください（例: 30）。"
+        )
+    return value
+
+
 def run() -> list[Judgement]:
     """案件とタスクを突き合わせ、足りないタスクを作り、案件ごとの判定を返す。"""
     # ── 1. Access から、マスタと案件を読む ──
     # 件名の言葉は先に読む（書き方が違えば、Access や Salesforce に繋ぐ前に止まる）
     subjects = read_subjects(config.SUBJECT)
+    created_days = read_created_days(config.SALESFORCE.TASK_CREATED_DAYS)
     with AccessDatabase(config.ACCESS.DATABASE_PATH) as access:
         masters = read_masters(access)
         # 案件もマスタも Access から読む（マスタが Access にあるので、案件も Access 経由にする）
@@ -63,7 +78,8 @@ def run() -> list[Judgement]:
     try:
         if config.SALESFORCE.READ_FROM_EXCEL:
             # 本番の API がまだ使えない間: Salesforce に繋がず、Excel から読む
-            source = ExcelSource(config.SALESFORCE.EXCEL_PATH)
+            created_since = today() - dt.timedelta(days=created_days)
+            source = ExcelSource(config.SALESFORCE.EXCEL_PATH, created_since)
             judge_all(source.find_tasks, source.find_contacts, result, masters, subjects)
             mark_same_keys(result)
             # 作るタスクは送らずに、Salesforce の Web 画面から取り込む CSV に書く
@@ -73,7 +89,7 @@ def run() -> list[Judgement]:
             with Solution(sandbox=config.SALESFORCE.SANDBOX) as salesforce:
                 # ── 2. Salesforce の今のタスクと突き合わせ、案件ごとにどうするかを決める ──
                 judge_all(
-                    partial(find_tasks, salesforce),
+                    partial(find_tasks, salesforce, created_days=created_days),
                     partial(find_contacts, salesforce),
                     result,
                     masters,

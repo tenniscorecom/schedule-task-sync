@@ -7,6 +7,7 @@ Salesforce から書き出したタスク2・コンタクトを、1 つのブッ
 config.ini の ``[SALESFORCE] READ_FROM_EXCEL = true`` のときに使う。
 """
 
+import datetime as dt
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -17,6 +18,7 @@ from comken.toolbox.excel import Excel
 from src.salesforce import (
     CONTACT_CUSTOMER_CODE,
     TASK_CONTACT,
+    TASK_CREATED,
     TASK_CUSTOMER_CODE,
     TASK_KEY,
     TASK_STATUS,
@@ -29,14 +31,23 @@ TASK_TABLE = "タスク"
 CONTACT_TABLE = "コンタクト"
 # テーブルに要る見出し。タスクのコンタクトのカスタマーコードは、SOQL と同じ
 # 「参照項目の __r. カスタマーコード」の見出しにする（TASK_CUSTOMER_CODE）
-TASK_COLUMNS = ["Id", TASK_KEY, TASK_SUBJECT, TASK_STATUS, TASK_CONTACT, TASK_CUSTOMER_CODE]
+TASK_COLUMNS = [
+    "Id",
+    TASK_KEY,
+    TASK_SUBJECT,
+    TASK_STATUS,
+    TASK_CONTACT,
+    TASK_CUSTOMER_CODE,
+    TASK_CREATED,
+]
 CONTACT_COLUMNS = ["Id", CONTACT_CUSTOMER_CODE]
 
 
 class ExcelSource:
     """Excel から読んだタスク2・コンタクト。最初に全部を読み、あとは引くだけ。"""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, created_since: dt.date) -> None:
+        """``created_since`` より前に作られたタスクは読まない（API の LAST_N_DAYS と同じ）。"""
         with Excel(path, read_only=True) as excel:
             task_rows = _read(excel, TASK_TABLE, TASK_COLUMNS)
             contact_rows = _read(excel, CONTACT_TABLE, CONTACT_COLUMNS)
@@ -49,7 +60,8 @@ class ExcelSource:
                 has_contact=bool(row[TASK_CONTACT]),
                 customer_id=normalize(row[TASK_CUSTOMER_CODE]),
             )
-            for row in task_rows
+            for number, row in enumerate(task_rows, start=2)
+            if _created_date(row[TASK_CREATED], number) >= created_since
         ]
         # 毎回全部をなめると遅いので、受付番号（連携キーの先頭 10 桁）とお客様ID で引けるようにする
         self._by_receipt: dict[str, list[Task]] = {}
@@ -89,6 +101,23 @@ class ExcelSource:
 
 # 突き合わせに使う列。数値のセルだと先頭の 0 が消え、タスクを見つけられずに二重に作る
 TEXT_COLUMNS = [TASK_KEY, TASK_CUSTOMER_CODE, CONTACT_CUSTOMER_CODE]
+
+
+def _created_date(value: object, number: int) -> dt.date:
+    """作成日時のセルを日付にする。日付のセルと、書き出したままの文字（2026-12-01T03:00:00.000Z）を読む。"""
+    if isinstance(value, dt.datetime):
+        return value.date()
+    if isinstance(value, dt.date):
+        return value
+    try:
+        return dt.date.fromisoformat(normalize(value)[:10].replace("/", "-"))
+    except ValueError:
+        raise ComkenError(
+            f"Excel のテーブル「{TASK_TABLE}」の「{TASK_CREATED}」が日付として読めません"
+            f"（{number} 行目: {value!r}）。\n"
+            "対処: Salesforce から書き出したままの値"
+            "（例: 2026-12-01T03:00:00.000Z）を貼ってください。"
+        ) from None
 
 
 def _read(excel: Excel, table: str, columns: list[str]) -> list[dict]:
