@@ -3,6 +3,7 @@
 電話コンサルが対応中か未着手のお客様には、日程調整依頼のタスクを作らない。
 """
 
+import re
 from typing import NamedTuple
 
 from comken.exceptions import ComkenError
@@ -41,6 +42,12 @@ def read_subjects(section: object) -> Subjects:
         consult=section.CONSULT,
         new_format=section.NEW,
     )
+    # 空の言葉はどの件名にも含まれるとみなされ、判定が全部「作成済み」側に倒れる
+    if empty := [key for key in ("SCHEDULE", "LINE", "TV", "CONSULT") if not getattr(section, key)]:
+        raise ComkenError(
+            f"config.ini の [SUBJECT] {', '.join(empty)} が空です。\n"
+            "対処: 件名に入っている言葉（例: 日程調整依頼）を書いてください。"
+        )
     if "{日程調整}" not in subjects.new_format or "{工事}" not in subjects.new_format:
         raise ComkenError(
             f"config.ini の [SUBJECT] NEW に {{日程調整}} と {{工事}} の両方が要ります: "
@@ -66,6 +73,7 @@ class Status:
     """案件ごとの判定。結果の CSV の「理由」列の先頭に出る。"""
 
     NOT_JUDGED = "判定の前に止まった"
+    BAD_RECEIPT_NO = "受付番号が数字 10 桁でない"
     UNKNOWN_RECEIPT_KIND = "受付区分の番号が分からない"
     MATCHED_BY_KEY = "作成済み（連携キー）"
     KEY_WITHOUT_CONTACT = "要確認（連携キーのタスクにコンタクトが無い）"
@@ -87,6 +95,7 @@ class Status:
 # 判定ごとの、CSV の「結果」列。判定を足したら、ここにも足す
 OUTCOMES = {
     Status.NOT_JUDGED: Outcome.NOT_JUDGED,
+    Status.BAD_RECEIPT_NO: Outcome.NEEDS_CHECK,
     Status.UNKNOWN_RECEIPT_KIND: Outcome.NEEDS_CHECK,
     Status.MATCHED_BY_KEY: Outcome.NOT_NEEDED,
     Status.KEY_WITHOUT_CONTACT: Outcome.NEEDS_CHECK,
@@ -139,6 +148,10 @@ def decide(
     日程調整依頼のタスクを作らない。
     """
     # ── 1. 連携キーを作れない案件 ──
+    # 連携キーは受付番号 10 桁で始まる。桁が違うと、作ったタスクを次の実行で見つけられず
+    # （Salesforce には数字 10 桁の受付番号でしか聞かない）、毎回作ってしまう
+    if not re.fullmatch(r"\d{10}", job.receipt_no):
+        return Decision(Status.BAD_RECEIPT_NO, f"受付番号が「{job.receipt_no or '空欄'}」")
     # 受付区分の文言が登録されていないと、11 桁目を決められない
     if not job.link_key:
         return Decision(Status.UNKNOWN_RECEIPT_KIND, f"受付区分が「{job.receipt_kind or '空欄'}」")

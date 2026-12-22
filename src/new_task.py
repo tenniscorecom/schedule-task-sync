@@ -55,6 +55,6 @@ def _look_up[T](master: dict[str, T], key: str, name: str) -> T:
     # マスタに無い値は、空のまま作らずに知らせる
     if key not in master:
         raise MissingMasterError(
-            f"{name}「{key}」がマスタにありません" if key else f"{name}が空です"
+            f"{name}「{key}」がマスタに無いか、値が空です" if key else f"{name}が空です"
         )
     return master[key]

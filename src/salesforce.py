@@ -22,7 +22,8 @@ CONTACT_CUSTOMER_CODE = "CustomerCode__c"
 # タスクから紐付いたコンタクトのカスタマーコードをたどる名前（参照項目の __c を __r にする）
 TASK_CUSTOMER_CODE = f"{TASK_CONTACT.removesuffix('__c')}__r.{CONTACT_CUSTOMER_CODE}"
 
-# 1 回の SOQL に並べる受付番号の数。500 件を 1 回に並べると URL が長すぎて断られることがある
+# 1 回の SOQL に並べる受付番号・お客様ID の数。500 件を 1 回に並べると URL が長すぎて
+# 断られることがある
 LIKE_BATCH_SIZE = 200
 
 
@@ -45,7 +46,7 @@ def find_tasks(
 
     ``customer_ids`` は空でないお客様ID（空を除くのは呼ぶ側で 1 回だけ）。
     """
-    # 受付番号は数字10桁。それ以外は連携キーと一致しようがない（LIKE に入れると _ などが
+    # 受付番号は数字10桁（それ以外の案件は decide で要確認にして作らない）。LIKE に入れると _ などが
     # ワイルドカードとして働くので、数字10桁だけを並べる）
     # 同じ受付番号は回線工事と光テレビで 2 回来るので、1 つにまとめる（LIKE で両方取れる）
     numbers = dict.fromkeys(no for no in receipt_nos if re.fullmatch(r"\d{10}", no))
@@ -55,8 +56,10 @@ def find_tasks(
         for batch in batched(numbers, LIKE_BATCH_SIZE, strict=False)
     ]
     # 連携キーが使えないタスクのために、お客様ID でも探す
-    if customer_ids:
-        where_clauses.append(f"{TASK_CUSTOMER_CODE} IN ({soql_list(customer_ids)})")
+    where_clauses += [
+        f"{TASK_CUSTOMER_CODE} IN ({soql_list(list(batch))})"
+        for batch in batched(customer_ids, LIKE_BATCH_SIZE, strict=False)
+    ]
     # 連携キーとお客様ID の両方で当たったタスクは 1 つにまとめる（Id → 行）
     rows: dict[str, dict] = {}
     for where in where_clauses:
@@ -81,16 +84,17 @@ WHERE {where}
 
 def find_contacts(salesforce: SalesforceBase, customer_ids: list[str]) -> dict[str, list[str]]:
     """お客様ID（空でないもの）ごとの、コンタクトの Id を取る。"""
-    if not customer_ids:
-        return {}
     # お客様ID → コンタクトの Id の一覧。2 件以上あるお客様も見分けられるよう、一覧で持つ
     contacts: dict[str, list[str]] = {}
-    for row in salesforce.query_rows(f"""
+    # URL が長すぎないよう、LIKE_BATCH_SIZE 個ずつに分けて聞く
+    for batch in batched(customer_ids, LIKE_BATCH_SIZE, strict=False):
+        for row in salesforce.query_rows(f"""
 SELECT Id, {CONTACT_CUSTOMER_CODE}
 FROM Contact
-WHERE {CONTACT_CUSTOMER_CODE} IN ({soql_list(customer_ids)})
+WHERE {CONTACT_CUSTOMER_CODE} IN ({soql_list(list(batch))})
 """):
-        contacts.setdefault(normalize(row.get(CONTACT_CUSTOMER_CODE)), []).append(str(row["Id"]))
+            code = normalize(row.get(CONTACT_CUSTOMER_CODE))
+            contacts.setdefault(code, []).append(str(row["Id"]))
     return contacts
 
 

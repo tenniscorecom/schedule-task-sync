@@ -87,12 +87,24 @@ class ExcelSource:
         }
 
 
+# 突き合わせに使う列。数値のセルだと先頭の 0 が消え、タスクを見つけられずに二重に作る
+TEXT_COLUMNS = [TASK_KEY, TASK_CUSTOMER_CODE, CONTACT_CUSTOMER_CODE]
+
+
 def _read(excel: Excel, table: str, columns: list[str]) -> list[dict]:
-    """テーブルを読み、要る見出しがそろっているかを確かめる。"""
+    """テーブルを読み、要る見出しがそろっているか・突き合わせる列が文字かを確かめる。"""
     rows = excel.read_table(table)
     if missing := [column for column in columns if column not in rows.columns]:
         raise ComkenError(
             f"Excel のテーブル「{table}」に見出しがありません: {', '.join(missing)}\n"
             f"対処: 見出しを API 名（{', '.join(columns)}）にして書き出し直してください。"
         )
+    for number, row in enumerate(rows, start=2):
+        for column in TEXT_COLUMNS:
+            if column in row and not isinstance(row[column], str):
+                raise ComkenError(
+                    f"Excel のテーブル「{table}」の「{column}」が数値になっています"
+                    f"（{number} 行目: {row[column]!r}）。先頭の 0 が消えていることがあります。\n"
+                    "対処: その列の書式を「文字列」にしてから、値を貼り直してください。"
+                )
     return rows.to_rows()

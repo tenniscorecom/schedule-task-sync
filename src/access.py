@@ -114,9 +114,11 @@ def receipt_kind_digit(receipt_kind: str) -> str:
 def read_masters(access: AccessDatabase) -> Masters:
     """Access のマスタを読む。"""
 
-    # マスタの表を「キー → 値」の辞書にする（例: 作業会社の名前 → Salesforce の ID）
+    # マスタの表を「キー → 値」の辞書にする（例: 作業会社の名前 → Salesforce の ID）。
+    # 値が空の行は、マスタに無いのと同じにする（空の ID でタスクを作らず「マスタに無い」にする）
     def lookup(master: Master) -> dict[str, object]:
-        return access.read_table(master.table).lookup(master.key, master.value)
+        pairs = access.read_table(master.table).lookup(master.key, master.value)
+        return {key: value for key, value in pairs.items() if normalize(value)}
 
     return Masters(
         lead_days={key: int(normalize(days)) for key, days in lookup(LEAD_DAYS_MASTER).items()},
@@ -124,7 +126,11 @@ def read_masters(access: AccessDatabase) -> Masters:
         owner_ids={key: str(value) for key, value in lookup(OWNER_MASTER).items()},
         team_by_route={key: normalize(value) for key, value in lookup(TEAM_MASTER).items()},
         disabled_contractors=frozenset(
-            key for key, value in lookup(ENABLED_MASTER).items() if not is_enabled(key, value)
+            key
+            for key, value in access.read_table(ENABLED_MASTER.table)
+            .lookup(ENABLED_MASTER.key, ENABLED_MASTER.value)
+            .items()
+            if not is_enabled(key, value)
         ),
     )
 

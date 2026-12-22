@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 from comken import dry_run
+from comken.core.config import Config
 from comken.core.table import Table
 from comken.exceptions import ComkenError, SalesforceError, SalesforceInsertStoppedError
 from comken.toolbox.csv import CSV
@@ -356,6 +357,15 @@ class TestCreateTask:
 
         assert salesforce.inserted[0][1][TASK_OWNER] == "USER1"
 
+    def test_blank_value_in_master_is_not_created(self, setup) -> None:
+        """マスタの行はあっても ID が空なら、空の所有者で作らず「マスタに無い」にする。"""
+        FakeAccess.set_master(OWNER_MASTER, {"班1": ""})
+        salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
+        result = setup([job("0123456789", "C1")], salesforce)
+
+        assert result[0].status == Status.NO_MASTER
+        assert salesforce.inserted == []
+
     def test_value_missing_from_master_is_not_created(self, setup) -> None:
         FakeAccess.set_master(OWNER_MASTER, {"班2": "USER2"})
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
@@ -596,6 +606,9 @@ class TestQueries:
 
         like_soqls = [soql for soql in salesforce.soqls if "LIKE" in soql]
         assert [soql.count("LIKE") for soql in like_soqls] == [2, 2, 1]
+        # お客様ID の IN も、タスクとコンタクトの両方で同じ数ずつに分ける
+        in_soqls = [soql for soql in salesforce.soqls if " IN (" in soql]
+        assert [soql.count("'C") for soql in in_soqls] == [2, 2, 1, 2, 2, 1]
 
     def test_quote_in_customer_id_is_escaped(self, setup) -> None:
         salesforce = FakeSalesforce(tasks=[], contacts=[])
@@ -708,3 +721,38 @@ class TestReadFromExcel:
 
         with pytest.raises(ComkenError, match=r"タスク.*見出しがありません"):
             setup([job("0123456789", "C1")], FakeSalesforce(tasks=[], contacts=[]))
+
+
+class TestReviewFixes:
+    @pytest.mark.parametrize("receipt_no", ["123456789", "01234567890", "01234567A9"])
+    def test_receipt_no_not_10_digits_is_not_created(self, setup, receipt_no) -> None:
+        """数字 10 桁でない受付番号は、作っても次の実行で見つけられず毎回作るので、作らない。"""
+        salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
+        result = setup([job(receipt_no, "C1")], salesforce)
+
+        assert _status(result, receipt_no) == Status.BAD_RECEIPT_NO
+        assert salesforce.inserted == []
+
+    def test_numeric_cell_in_excel_stops(self, setup, tmp_path, monkeypatch) -> None:
+        """Excel の連携キーが数値だと先頭の 0 が消えて見つけられないので、止まる。"""
+        tasks = [task("T1", "012345678901", "C1")]
+        tasks[0]["Key"] = 12345678901  # type: ignore[assignment]  # 数値のセル
+        path = write_salesforce_excel(tmp_path / "salesforce.xlsx", tasks, [CON1])
+        monkeypatch.setattr(
+            run_module,
+            "config",
+            write_config(tmp_path, name="excel.ini", read_from_excel="true", excel_path=str(path)),
+        )
+
+        with pytest.raises(ComkenError, match="数値になっています"):
+            setup([job("0123456789", "C1")], FakeSalesforce(tasks=[], contacts=[]))
+
+    def test_empty_subject_word_stops(self, setup, tmp_path, monkeypatch) -> None:
+        """件名の言葉が空だと、どの件名にも含まれるとみなされるので止まる。"""
+        path = tmp_path / "empty.ini"
+        text = (tmp_path / "config.ini").read_text(encoding="utf-8")  # setup が書いたもの
+        path.write_text(text.replace("TV = 光テレビ", "TV ="), encoding="utf-8")
+        monkeypatch.setattr(run_module, "config", Config(path))
+
+        with pytest.raises(ComkenError, match=r"\[SUBJECT\] TV が空"):
+            setup([job("0123456789", "C1")], FakeSalesforce(tasks=[], contacts=[CON1]))
