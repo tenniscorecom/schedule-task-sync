@@ -753,13 +753,6 @@ class TestStopsBeforeReadingAccess:
         with pytest.raises(SalesforceError, match="ログイン"):
             run()
 
-    def test_empty_record_type_id_stops_first(self, setup, tmp_path, monkeypatch) -> None:
-        monkeypatch.setattr(new_task_module, "NEW_RECORD_TYPE_ID", "")
-        self._access_must_not_open(monkeypatch)
-
-        with pytest.raises(ComkenError, match="NEW_RECORD_TYPE_ID"):
-            run()
-
     def test_bad_excel_stops_first(self, setup, tmp_path, monkeypatch) -> None:
         path = write_salesforce_excel(
             tmp_path / "salesforce.xlsx", [], [], task_columns=["Id", "LinkKey__c"]

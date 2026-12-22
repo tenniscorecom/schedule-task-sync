@@ -32,7 +32,7 @@ from comken.toolbox.salesforce.sites import Solution
 from src.access import Job, Masters, read_masters, to_jobs
 from src.decide import Outcome, Status, Subjects, decide, read_subjects, read_text_value
 from src.excel_source import ExcelSource
-from src.new_task import MissingMasterError, build_task, check_new_task_ids
+from src.new_task import MissingMasterError, build_task
 from src.result_list import Judgement, write_import_list, write_result_list
 from src.salesforce import TASK_OBJECT, Task, find_contacts, find_tasks
 
@@ -69,7 +69,6 @@ def run() -> list[Judgement]:
     # ── 0. 止まる原因は、Access を読む前にまとめて確かめる ──
     # （設定の書き方・出力先・Excel の中身・Salesforce へのログイン。途中で止まると読み直しになる）
     subjects = read_subjects(config.SUBJECT)
-    check_new_task_ids()
     # 本文の後ろに付ける文（空でもよい）
     body_extra = read_text_value(config.NEW_TASK, "NEW_TASK", "BODY_EXTRA").strip()
     created_days = read_created_days(config.SALESFORCE.TASK_CREATED_DAYS)

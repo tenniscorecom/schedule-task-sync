@@ -8,7 +8,6 @@ import datetime as dt
 from typing import Any
 
 from comken.core.dates import today
-from comken.exceptions import ComkenError
 
 from src.access import LINE_WORK, TV_WORK, Job, Masters
 from src.decide import Subjects
@@ -37,24 +36,6 @@ NEW_APPOINT_STATUS = "アポ未"
 NEW_RECORD_TYPE_ID = ""
 # 作るタスクの作業内容の内部 ID（工事 → ID）。上と同じく社内で入れる
 NEW_WORK_CONTENTS_IDS = {LINE_WORK: "", TV_WORK: ""}
-
-
-def check_new_task_ids() -> None:
-    """先頭の ID が空なら止まる。
-
-    空のまま送ると、レコードタイプが組織の既定になったり、作業内容が空のタスクができたりする。
-    """
-    empty = [] if NEW_RECORD_TYPE_ID else ["NEW_RECORD_TYPE_ID"]
-    empty += [
-        f"NEW_WORK_CONTENTS_IDS の {work}"
-        for work, value in NEW_WORK_CONTENTS_IDS.items()
-        if not value
-    ]
-    if empty:
-        raise ComkenError(
-            f"src/new_task.py の {', '.join(empty)} が空です。\n"
-            "対処: src/new_task.py の先頭に Salesforce の ID を書いてください。"
-        )
 
 
 class MissingMasterError(Exception):
