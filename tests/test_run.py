@@ -754,12 +754,10 @@ class TestStopsBeforeReadingAccess:
             run()
 
     def test_empty_record_type_id_stops_first(self, setup, tmp_path, monkeypatch) -> None:
-        monkeypatch.setattr(
-            run_module, "config", write_config(tmp_path, name="ids.ini", record_type_id="")
-        )
+        monkeypatch.setattr(new_task_module, "NEW_RECORD_TYPE_ID", "")
         self._access_must_not_open(monkeypatch)
 
-        with pytest.raises(ComkenError, match="RECORD_TYPE_ID"):
+        with pytest.raises(ComkenError, match="NEW_RECORD_TYPE_ID"):
             run()
 
     def test_bad_excel_stops_first(self, setup, tmp_path, monkeypatch) -> None:

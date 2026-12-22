@@ -145,8 +145,8 @@ Salesforce には、連携キーが同じタスクと、旧連携キーでカス
 | Access の場所・案件を読むクエリの名前 | `config.ini` の `ACCESS.DATABASE_PATH`・`ACCESS.RECEIPT_QUERY` |
 | 結果の CSV の出力先 | `config.ini` の `RESULT.OUTPUT_FOLDER` |
 | 件名の言葉（日程調整依頼・回線_ホーム・光TV・電話コンサル）と作る件名の形 | `config.ini` の `[SUBJECT]` |
-| 作るタスクのレコードタイプ・作業内容（回線工事・光テレビ）の ID・本文の追加文 | `config.ini` の `[NEW_TASK]`（ID が空なら最初に止まる。追加文は空でよい） |
-| 作るタスクの本文・状況・プライオリティ・アポイントステータス | `src/new_task.py` の先頭 |
+| 作るタスクの本文の追加文 | `config.ini` の `[NEW_TASK] BODY_EXTRA`（空でよい） |
+| 作るタスクの本文・状況・プライオリティ・アポイントステータス・レコードタイプと作業内容（回線工事・光テレビ）の ID | `src/new_task.py` の先頭（ID が空なら最初に止まる。サンドボックスと本番で ID が違う） |
 | 連携キーの 11 桁目・旧連携キー（`999999999901`）・光テレビが要るときの値・列名・マスタ | `src/access.py` の先頭 |
 | Salesforce の API 名 | `src/salesforce.py` の先頭 |
 | 電話コンサルの状況 | `src/decide.py` の先頭 |
