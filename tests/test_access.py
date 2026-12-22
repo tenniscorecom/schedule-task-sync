@@ -69,6 +69,20 @@ def test_duplicate_key_in_master_stops() -> None:
         read_masters(_access())
 
 
+@pytest.mark.parametrize("first_enabled", [True, False])
+def test_first_row_is_used_when_contractor_is_duplicated(first_enabled) -> None:
+    """工事委託会社だけは重複しても止まらず、日数・有効とも最初の行の値を使う。"""
+    FakeAccess.reset(Table([], []))
+    FakeAccess.tables[LEAD_DAYS_MASTER.table] = contractor_master(
+        {"委託A": (15, first_enabled), " 委託A ": (31, not first_enabled)}  # そろえると同じ会社
+    )
+
+    masters = read_masters(_access())
+
+    assert masters.lead_days == {"委託A": 15}
+    assert ("委託A" not in masters.disabled_contractors) == first_enabled
+
+
 @pytest.mark.parametrize(
     ("value", "works"),
     [("要", ["回線工事", "光テレビ"]), ("否", ["回線工事"]), (None, ["回線工事"])],
