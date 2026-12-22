@@ -1,5 +1,7 @@
 """config.ini の読み込み。dry-run・接続先・案件のクエリ名を読むところ。"""
 
+from types import SimpleNamespace
+
 import pytest
 from comken.core.config import Config
 from comken.core.table import Table
@@ -8,7 +10,7 @@ from comken.runtime import dry_run, is_dry_run
 import main as main_module
 import src.run as run_module
 from src.access import LINE_WORK, Job
-from src.decide import Status
+from src.decide import Outcome, Status
 from src.result_list import Judgement, write_result_list
 from tests.fakes import FakeAccess, FakeSalesforce, write_config
 
@@ -17,7 +19,7 @@ def _run_main(monkeypatch, config: Config) -> list[bool]:
     """main() を動かし、その中で dry-run が有効だったかを記録して返す。"""
     seen: list[bool] = []
     monkeypatch.setattr(main_module, "config", config)
-    monkeypatch.setattr(main_module, "run", lambda: seen.append(is_dry_run()))
+    monkeypatch.setattr(main_module, "run", lambda: seen.append(is_dry_run()) or [])
     main_module.main()
     return seen
 
@@ -90,3 +92,22 @@ def test_result_file_name_shows_dry_run(tmp_path, dry_run_on) -> None:
     assert path is not None
     assert path.exists()
     assert path.name.endswith("_dry-run.csv") == dry_run_on
+
+
+class TestExitCode:
+    """断られたタスクが 1 件でもあれば、終了コード 1（RPA が成功と見分けられるように）。"""
+
+    @pytest.mark.parametrize(
+        ("outcomes", "expected"),
+        [
+            ([Outcome.CREATED, Outcome.REJECTED], 1),
+            ([Outcome.CREATED, Outcome.NOT_NEEDED, Outcome.NEEDS_CHECK], 0),
+            ([], 0),
+        ],
+    )
+    def test_exit_code(self, tmp_path, monkeypatch, outcomes, expected) -> None:
+        monkeypatch.setattr(main_module, "config", write_config(tmp_path))
+        result = [SimpleNamespace(outcome=outcome) for outcome in outcomes]
+        monkeypatch.setattr(main_module, "run", lambda: result)
+
+        assert main_module.main() == expected
