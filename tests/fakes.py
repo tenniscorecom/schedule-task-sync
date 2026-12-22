@@ -24,16 +24,16 @@ from comken.runtime import is_dry_run
 from src.access import (
     ENABLED_MASTER,
     LEAD_DAYS_MASTER,
+    OLD_KEY,
     OWNER_MASTER,
     TEAM_MASTER,
     WORK_COMPANY_MASTER,
     Master,
 )
 from src.salesforce import (
-    CONTACT_CUSTOMER_CODE,
+    CUSTOMER_CODE,
     TASK_CONTACT,
     TASK_CREATED,
-    TASK_CUSTOMER_CODE,
     TASK_KEY,
     TASK_OBJECT,
     TASK_STATUS,
@@ -81,25 +81,26 @@ class FakeSalesforce:
 
     def query_rows(self, soql: str) -> Iterator[dict[str, Any]]:
         self.soqls.append(soql)
-        in_list = re.search(r"IN \((.*)\)", soql)
-        values = set(re.findall(r"'([^']*)'", in_list.group(1))) if in_list else set()
         select = soql.split("FROM")[0]
         if "FROM Contact\n" in soql:
+            values = _in_values(soql, CUSTOMER_CODE)
             if values & self.broken_customer_ids:
                 raise SalesforceError("Salesforce に接続できませんでした")
             for contact in self.contacts:
                 if contact["CustomerCode"] in values:
-                    yield {"Id": contact["Id"], CONTACT_CUSTOMER_CODE: contact["CustomerCode"]}
+                    yield {"Id": contact["Id"], CUSTOMER_CODE: contact["CustomerCode"]}
             return
         assert f"FROM {TASK_OBJECT}\n" in soql
-        # 件名の条件が SOQL に無ければ絞らない（条件の書き忘れをテストで見つけるため）
-        is_subject_filtered = f"{TASK_SUBJECT} LIKE '%{SUBJECT}%'" in soql
-        prefixes = re.findall(rf"{TASK_KEY} LIKE '(\d+)%'", soql)
+        keys = _in_values(soql, TASK_KEY)
+        # 旧連携キーのタスクは、旧連携キーの条件と一緒に聞いたときだけ、カスタマーコードで当たる
+        old_customers = (
+            _in_values(soql, CUSTOMER_CODE)
+            if f"{TASK_KEY} = '{OLD_KEY}' AND {CUSTOMER_CODE} IN (" in soql
+            else set()
+        )
         for task in _recent_tasks(self.tasks, soql):
-            if is_subject_filtered and SUBJECT not in task["Subject"]:
-                continue
-            by_key = any(task["Key"].startswith(prefix) for prefix in prefixes)
-            if not by_key and task["CustomerCode"] not in values:
+            by_old_key = task["Key"] == OLD_KEY and task["CustomerCode"] in old_customers
+            if task["Key"] not in keys and not by_old_key:
                 continue
             row = {"Id": task["Id"]}
             # SELECT に書いていない項目は返らない（書き忘れをテストで見つけるため）
@@ -108,7 +109,7 @@ class FakeSalesforce:
                 (TASK_SUBJECT, task["Subject"]),
                 (TASK_STATUS, task["Status"]),
                 (TASK_CONTACT, task["Contact"]),
-                (TASK_CUSTOMER_CODE, task["CustomerCode"]),
+                (CUSTOMER_CODE, task["CustomerCode"]),
             ):
                 if field in select:
                     row[field] = value
@@ -156,6 +157,12 @@ class FakeSalesforce:
         return record_ids
 
 
+def _in_values(soql: str, field: str) -> set[str]:
+    """SOQL の「field IN (...)」に並んだ値。無ければ空。"""
+    found = re.search(rf"{field} IN \(([^)]*)\)", soql)
+    return set(re.findall(r"'([^']*)'", found.group(1))) if found else set()
+
+
 def _recent_tasks(tasks: list[dict[str, str]], soql: str) -> list[dict[str, str]]:
     """SOQL の作成日の条件（LAST_N_DAYS）に入るタスク。条件が無ければ止める（書き忘れ検出）。"""
     days = re.search(rf"{TASK_CREATED} = LAST_N_DAYS:(\d+) AND ", soql)
@@ -182,7 +189,7 @@ def task(
         "Subject": subject,
         "Key": key,
         "Contact": contact,
-        "CustomerCode": customer if contact else "",
+        "CustomerCode": customer,  # タスク自身のカスタマーコード
         "Status": status,
         "Created": created or today().isoformat() + "T00:00:00.000Z",
     }
@@ -313,10 +320,10 @@ def write_salesforce_excel(
         TASK_SUBJECT: "Subject",
         TASK_STATUS: "Status",
         TASK_CONTACT: "Contact",
-        TASK_CUSTOMER_CODE: "CustomerCode",
+        CUSTOMER_CODE: "CustomerCode",
         TASK_CREATED: "Created",
     }
-    contact_keys = {"Id": "Id", CONTACT_CUSTOMER_CODE: "CustomerCode"}
+    contact_keys = {"Id": "Id", CUSTOMER_CODE: "CustomerCode"}
     book = Workbook()
     book.remove(book.active)
     for name, columns, keys, rows in [

@@ -2,7 +2,7 @@
 
 Salesforce から書き出したタスク2・コンタクトを、1 つのブックの 2 つのテーブルに貼っておく。
 見出しは API 名（Data Loader で書き出したときの名前）。API から読むときと同じ判定になるよう、
-受付番号・お客様ID でしぼる条件も SOQL と同じにする。
+連携キー・お客様ID でしぼる条件も SOQL と同じにする。
 
 config.ini の ``[SALESFORCE] READ_FROM_EXCEL = true`` のときに使う。
 """
@@ -15,11 +15,11 @@ from comken.core.text import normalize
 from comken.exceptions import ComkenError
 from comken.toolbox.excel import Excel
 
+from src.access import OLD_KEY
 from src.salesforce import (
-    CONTACT_CUSTOMER_CODE,
+    CUSTOMER_CODE,
     TASK_CONTACT,
     TASK_CREATED,
-    TASK_CUSTOMER_CODE,
     TASK_KEY,
     TASK_STATUS,
     TASK_SUBJECT,
@@ -29,18 +29,17 @@ from src.salesforce import (
 # ブックの中のテーブル名（Excel の「テーブル デザイン」で付ける名前）
 TASK_TABLE = "タスク"
 CONTACT_TABLE = "コンタクト"
-# テーブルに要る見出し。タスクのコンタクトのカスタマーコードは、SOQL と同じ
-# 「参照項目の __r. カスタマーコード」の見出しにする（TASK_CUSTOMER_CODE）
+# テーブルに要る見出し。カスタマーコードの見出しは、タスク・コンタクトとも同じ（CUSTOMER_CODE）
 TASK_COLUMNS = [
     "Id",
     TASK_KEY,
     TASK_SUBJECT,
     TASK_STATUS,
     TASK_CONTACT,
-    TASK_CUSTOMER_CODE,
+    CUSTOMER_CODE,
     TASK_CREATED,
 ]
-CONTACT_COLUMNS = ["Id", CONTACT_CUSTOMER_CODE]
+CONTACT_COLUMNS = ["Id", CUSTOMER_CODE]
 
 
 class ExcelSource:
@@ -58,35 +57,35 @@ class ExcelSource:
                 subject=normalize(row[TASK_SUBJECT]),
                 status=normalize(row[TASK_STATUS]),
                 has_contact=bool(row[TASK_CONTACT]),
-                customer_id=normalize(row[TASK_CUSTOMER_CODE]),
+                customer_id=normalize(row[CUSTOMER_CODE]),
             )
             for number, row in enumerate(task_rows, start=2)
             if _created_date(row[TASK_CREATED], number) >= created_since
         ]
-        # 毎回全部をなめると遅いので、受付番号（連携キーの先頭 10 桁）とお客様ID で引けるようにする
-        self._by_receipt: dict[str, list[Task]] = {}
-        self._by_customer: dict[str, list[Task]] = {}
+        # 毎回全部をなめると遅いので、連携キーと、旧連携キーのタスクのお客様ID で引けるようにする
+        self._by_key: dict[str, list[Task]] = {}
+        self._old_by_customer: dict[str, list[Task]] = {}
         for task in tasks:
-            self._by_receipt.setdefault(task.key[:10], []).append(task)
-            if task.customer_id:
-                self._by_customer.setdefault(task.customer_id, []).append(task)
+            self._by_key.setdefault(task.key, []).append(task)
+            if task.key == OLD_KEY and task.customer_id:
+                self._old_by_customer.setdefault(task.customer_id, []).append(task)
         # お客様ID → コンタクトの Id の一覧（API から読むときと同じ形）
         self._contacts: dict[str, list[str]] = {}
         for row in contact_rows:
-            code = normalize(row[CONTACT_CUSTOMER_CODE])
+            code = normalize(row[CUSTOMER_CODE])
             self._contacts.setdefault(code, []).append(str(row["Id"]))
 
-    def find_tasks(self, receipt_nos: Iterable[str], customer_ids: list[str]) -> list[Task]:
-        """連携キーが受付番号で始まるか、コンタクトがお客様ID のタスク。
+    def find_tasks(self, link_keys: Iterable[str], customer_ids: list[str]) -> list[Task]:
+        """連携キーが同じタスクと、旧連携キーでカスタマーコードがお客様ID のタスク。
 
         しぼり方は src/salesforce.py の find_tasks と同じ。
         """
         found: dict[str, Task] = {}
-        for no in receipt_nos:
-            for task in self._by_receipt.get(no, []):
+        for key in link_keys:
+            for task in self._by_key.get(key, []):
                 found[task.task_id] = task
         for customer_id in customer_ids:
-            for task in self._by_customer.get(customer_id, []):
+            for task in self._old_by_customer.get(customer_id, []):
                 found[task.task_id] = task
         return list(found.values())
 
@@ -100,7 +99,7 @@ class ExcelSource:
 
 
 # 突き合わせに使う列。数値のセルだと先頭の 0 が消え、タスクを見つけられずに二重に作る
-TEXT_COLUMNS = [TASK_KEY, TASK_CUSTOMER_CODE, CONTACT_CUSTOMER_CODE]
+TEXT_COLUMNS = [TASK_KEY, CUSTOMER_CODE]
 
 
 def _created_date(value: object, number: int) -> dt.date:

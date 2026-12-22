@@ -126,7 +126,7 @@ def judge_all(
         chunk = [row.job for row in result[start : start + CHUNK_SIZE]]
         # 空のお客様ID は探しようがないので、ここで 1 回だけ除く
         customer_ids = [job.customer_id for job in chunk if job.customer_id]
-        tasks = read_tasks([job.receipt_no for job in chunk], customer_ids)
+        tasks = read_tasks([job.link_key for job in chunk], customer_ids)
         contacts = read_contacts(customer_ids)
         # 取ったタスクとコンタクトを使って、1 件ずつ判定する
         result[start : start + CHUNK_SIZE] = [

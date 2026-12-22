@@ -18,7 +18,10 @@ class TestFindTasks:
         )
 
         tasks = find_tasks(
-            cast(SalesforceBase, salesforce), ["0123456789"], ["C1"], created_days=30
+            cast(SalesforceBase, salesforce),
+            ["012345678901", "012345678902"],
+            ["C1"],
+            created_days=30,
         )
 
         assert [found.status for found in tasks] == ["対応中"]
@@ -27,7 +30,12 @@ class TestFindTasks:
         """比較できるために、SOQL に状況の項目が入っていることを確かめる。"""
         salesforce = FakeSalesforce(tasks=[], contacts=[])
 
-        find_tasks(cast(SalesforceBase, salesforce), ["0123456789"], ["C1"], created_days=30)
+        find_tasks(
+            cast(SalesforceBase, salesforce),
+            ["012345678901", "012345678902"],
+            ["C1"],
+            created_days=30,
+        )
 
         task_soqls = [soql for soql in salesforce.soqls if f"FROM {TASK_OBJECT}" in soql]
         assert task_soqls
@@ -46,7 +54,10 @@ class TestFindTasks:
         )
 
         tasks = find_tasks(
-            cast(SalesforceBase, salesforce), ["0123456789"], ["C1"], created_days=30
+            cast(SalesforceBase, salesforce),
+            ["012345678901", "012345678902"],
+            ["C1"],
+            created_days=30,
         )
 
         assert [found.task_id for found in tasks] == ["EDGE"]

@@ -21,10 +21,13 @@ from comken.toolbox.access import AccessDatabase
 logger = logging.getLogger(__name__)
 
 # ━━ 工事の種類と連携キー ━━
-# 連携キー = 受付番号 10 桁 + 受付区分 1 桁 + 工事 1 桁
+# 連携キー = 受付番号 10 桁 + 0 + 工事 1 桁（12 桁）
 
-# 11 桁目。受付区分の文言 → 番号。文言が増えたらここに足す（ここに無い文言の案件は作らない）
-RECEIPT_KIND_DIGITS = {"回線新規契約": "0"}
+# 11 桁目。案件のクエリで新旧区分コードが 0 のものだけを抜いているので、0 で決まり
+KEY_KIND_DIGIT = "0"
+# 旧連携キー。連携キーを入れられなかった昔のタスクは、全部この値になっている
+# （どの案件のものかは、タスクのカスタマーコードと件名で見分ける）
+OLD_KEY = "999999999901"
 # 12 桁目（3 は STB。このツールでは作らない）
 LINE_WORK = "1"
 TV_WORK = "2"
@@ -40,8 +43,6 @@ COL_CONTRACTOR = "工事委託会社"
 COL_WORK_COMPANY = "作業会社"
 COL_TEAM = "施工班"
 COL_ROUTE = "ルート局"
-COL_OLD_NEW = "新旧区分コード"
-COL_RECEIPT_KIND = "受付区分"
 COL_TV_NEED = "光テレビ要否"
 
 
@@ -78,9 +79,7 @@ class Job:
     """案件 1 件（回線工事か光テレビの 1 つ分）。"""
 
     receipt_no: str
-    receipt_kind: str  # 受付区分の文言
     work_type: str  # LINE_WORK か TV_WORK
-    old_new: str  # 新旧区分コード
     customer_id: str
     contractor: str  # 工事委託会社
     work_company: str  # 作業会社
@@ -88,9 +87,8 @@ class Job:
 
     @property
     def link_key(self) -> str:
-        """Salesforce の連携キー（12 桁）。受付区分の番号が分からなければ空文字。"""
-        kind_digit = receipt_kind_digit(self.receipt_kind)
-        return f"{self.receipt_no}{kind_digit}{self.work_type}" if kind_digit else ""
+        """Salesforce の連携キー（12 桁。例: 0123456789 の回線工事なら 012345678901）。"""
+        return f"{self.receipt_no}{KEY_KIND_DIGIT}{self.work_type}"
 
     @property
     def label(self) -> str:
@@ -101,14 +99,6 @@ class Job:
     def work_type_name(self) -> str:
         """回線工事か光テレビか。"""
         return WORK_TYPE_NAMES[self.work_type]
-
-
-def receipt_kind_digit(receipt_kind: str) -> str:
-    """連携キーの 11 桁目を、受付区分の文言から決める。知らない文言なら空文字。
-
-    0 と決めつけると、違う連携キーのタスクを作ってしまうので、知らない文言は作らずに知らせる。
-    """
-    return RECEIPT_KIND_DIGITS.get(receipt_kind, "")
 
 
 def read_masters(access: AccessDatabase) -> Masters:
@@ -172,8 +162,6 @@ def to_jobs(table: Table, masters: Masters) -> list[Job]:
         COL_WORK_COMPANY,
         COL_TEAM,
         COL_ROUTE,
-        COL_OLD_NEW,
-        COL_RECEIPT_KIND,
         COL_TV_NEED,
     )
 
@@ -188,21 +176,13 @@ def to_jobs(table: Table, masters: Masters) -> list[Job]:
             # normalize で、全角・前後の空白・数値を同じ書き方にそろえる
             job = Job(
                 receipt_no=normalize(row[COL_RECEIPT_NO]),
-                receipt_kind=normalize(row[COL_RECEIPT_KIND]),
                 work_type=work_type,
-                old_new=normalize(row[COL_OLD_NEW]),
                 customer_id=normalize(row[COL_CUSTOMER_ID]),
                 contractor=normalize(row[COL_CONTRACTOR]),
                 work_company=normalize(row[COL_WORK_COMPANY]),
                 team=team,
             )
-            key = (
-                job.receipt_no,
-                job.receipt_kind,
-                job.work_type,
-                job.old_new,
-                job.customer_id,
-            )
+            key = (job.receipt_no, job.work_type, job.customer_id)
             # パススルーの結合で同じ案件が何行も出ることがあるので、先の行だけを使う
             jobs.setdefault(key, job)
     logger.info("案件を読みました: %d 件（クエリは %d 行）", len(jobs), len(table))

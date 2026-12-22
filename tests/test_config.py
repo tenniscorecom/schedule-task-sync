@@ -78,9 +78,7 @@ def test_result_file_name_shows_dry_run(tmp_path, dry_run_on) -> None:
     """dry-run の結果の CSV は、ファイル名だけで本番の結果と見分けられる。"""
     job = Job(
         receipt_no="0123456789",
-        receipt_kind="回線新規契約",
         work_type=LINE_WORK,
-        old_new="1",
         customer_id="C1",
         contractor="委託A",
         work_company="作業A",

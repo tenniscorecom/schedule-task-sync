@@ -21,11 +21,12 @@ import src.decide as decide_module
 import src.new_task as new_task_module
 import src.run as run_module
 import src.salesforce as salesforce_module
-from src.access import COL_OLD_NEW, COL_RECEIPT_KIND, COL_TV_NEED, LEAD_DAYS_MASTER, OWNER_MASTER
-from src.decide import INVALID_KEY, OUTCOMES, Outcome, Status
+from src.access import COL_TV_NEED, LEAD_DAYS_MASTER, OLD_KEY, OWNER_MASTER
+from src.decide import OUTCOMES, Outcome, Status
 from src.result_list import Judgement
 from src.run import run
 from src.salesforce import (
+    CUSTOMER_CODE,
     TASK_BODY,
     TASK_CONTACT,
     TASK_KEY,
@@ -58,9 +59,7 @@ def job(
         "作業会社": "作業A",
         "施工班": team,
         "ルート局": route,
-        COL_RECEIPT_KIND: "回線新規契約",
         COL_TV_NEED: "否",  # 回線工事だけ
-        COL_OLD_NEW: "1",
     } | columns
 
 
@@ -169,7 +168,7 @@ class TestLineAndTv:
     )
     def test_task_without_link_key_is_told_apart_by_subject(self, setup, subject, line, tv) -> None:
         salesforce = FakeSalesforce(
-            tasks=[task("T1", INVALID_KEY, "C1", subject=subject)], contacts=[CON1]
+            tasks=[task("T1", OLD_KEY, "C1", subject=subject)], contacts=[CON1]
         )
         result = setup([job("0123456789", "C1", 光テレビ要否="要")], salesforce)
 
@@ -177,21 +176,12 @@ class TestLineAndTv:
 
     def test_clear_subject_wins_over_unclear_one(self, setup) -> None:
         tasks = [
-            task("T1", INVALID_KEY, "C1"),
-            task("T2", INVALID_KEY, "C1", subject="日程調整依頼（回線）"),
+            task("T1", OLD_KEY, "C1"),
+            task("T2", OLD_KEY, "C1", subject="日程調整依頼（回線）"),
         ]
         result = setup([job("0123456789", "C1")], FakeSalesforce(tasks=tasks, contacts=[CON1]))
 
         assert (result[0].status, result[0].task_id) == (Status.MATCHED_BY_CUSTOMER, "T2")
-
-    def test_unknown_receipt_kind_is_not_created(self, setup) -> None:
-        """11 桁目が決められないまま作ると、違う連携キーのタスクになる。"""
-        salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
-        result = setup([job("0123456789", "C1", 受付区分="知らない区分")], salesforce)
-
-        assert _status(result, "0123456789") == Status.UNKNOWN_RECEIPT_KIND
-        assert "知らない区分" in _row(result, "0123456789").reason
-        assert salesforce.inserted == []
 
     def test_created_tasks_are_found_by_link_key_next_time(self, setup) -> None:
         """作るタスクに連携キーを入れるので、やり直すと「作成済み（連携キー）」になる。"""
@@ -208,20 +198,30 @@ class TestLineAndTv:
         assert [row.status for row in result] == [Status.MATCHED_BY_KEY, Status.MATCHED_BY_KEY]
 
 
-class TestMatchByCustomerID:
-    def test_task_with_unusable_link_key_matches_by_customer_id(self, setup) -> None:
+class TestMatchByOldKey:
+    def test_old_key_task_matches_by_its_customer_code(self, setup) -> None:
         salesforce = FakeSalesforce(
-            tasks=[task("T1", INVALID_KEY, "C1", subject="日程調整依頼（回線）")], contacts=[]
+            tasks=[task("T1", OLD_KEY, "C1", subject="日程調整依頼（回線）")], contacts=[]
         )
         result = setup([job("0123456789", "C1")], salesforce)
 
         assert _status(result, "0123456789") == Status.MATCHED_BY_CUSTOMER
 
-    @pytest.mark.parametrize("key", ["", "999999999999", "01"])
-    def test_other_keys_are_not_unlinked(self, setup, key) -> None:
-        """連携できていない連携キーは 99999999901 だけ。ほかの値はお客様ID で突き合わせない。"""
+    @pytest.mark.parametrize("key", ["", "99999999901", "999999999999", "01"])
+    def test_other_keys_are_not_old_key(self, setup, key) -> None:
+        """旧連携キーは 999999999901（9 が 10 桁 + 01）だけ。ほかはお客様ID で突き合わせない。"""
         salesforce = FakeSalesforce(
             tasks=[task("T1", key, "C1", subject="日程調整依頼（回線）")], contacts=[CON1]
+        )
+        result = setup([job("0123456789", "C1")], salesforce)
+
+        assert _status(result, "0123456789") == Status.CREATED
+
+    def test_contact_customer_code_is_not_used_for_task(self, setup) -> None:
+        """タスクのお客様ID はタスク自身のカスタマーコード。紐付いたコンタクトの値は見ない。"""
+        salesforce = FakeSalesforce(
+            tasks=[task("T1", OLD_KEY, "C9", subject="日程調整依頼（回線）", contact="CON1")],
+            contacts=[CON1],
         )
         result = setup([job("0123456789", "C1")], salesforce)
 
@@ -240,7 +240,8 @@ class TestConsultTask:
 
     def test_consult_in_progress_is_not_created(self, setup) -> None:
         salesforce = FakeSalesforce(
-            tasks=[task("T1", "", "C1", subject="電話コンサル", status="対応中")], contacts=[CON1]
+            tasks=[task("T1", OLD_KEY, "C1", subject="電話コンサル", status="対応中")],
+            contacts=[CON1],
         )
         result = setup([job("0123456789", "C1")], salesforce)
 
@@ -259,9 +260,30 @@ class TestConsultTask:
 
         assert _status(result, "0123456789") == Status.NO_CONTACT
 
+    def test_consult_with_same_link_key_is_not_created(self, setup) -> None:
+        salesforce = FakeSalesforce(
+            tasks=[task("T1", "012345678901", "C1", subject="電話コンサル", status="対応中")],
+            contacts=[CON1],
+        )
+        result = setup([job("0123456789", "C1")], salesforce)
+
+        assert _status(result, "0123456789") == Status.CONSULT_ACTIVE
+
+    @pytest.mark.parametrize("key", ["", "111111111101"])
+    def test_consult_with_other_key_does_not_stop(self, setup, key) -> None:
+        """同じお客様でも、連携キーが別の案件のものか空の電話コンサルは見ない。"""
+        salesforce = FakeSalesforce(
+            tasks=[task("T1", key, "C1", subject="電話コンサル", status="対応中")],
+            contacts=[CON1],
+        )
+        result = setup([job("0123456789", "C1")], salesforce)
+
+        assert _status(result, "0123456789") == Status.CREATED
+
     def test_consult_not_started_is_not_created(self, setup) -> None:
         salesforce = FakeSalesforce(
-            tasks=[task("T1", "", "C1", subject="電話コンサル", status="未着手")], contacts=[CON1]
+            tasks=[task("T1", OLD_KEY, "C1", subject="電話コンサル", status="未着手")],
+            contacts=[CON1],
         )
         result = setup([job("0123456789", "C1")], salesforce)
 
@@ -271,7 +293,8 @@ class TestConsultTask:
     def test_finished_consult_is_created(self, setup) -> None:
         """電話コンサルが片付いたお客様には、いつもどおり作る。"""
         salesforce = FakeSalesforce(
-            tasks=[task("T1", "", "C1", subject="電話コンサル", status="完了")], contacts=[CON1]
+            tasks=[task("T1", OLD_KEY, "C1", subject="電話コンサル", status="完了")],
+            contacts=[CON1],
         )
         result = setup([job("0123456789", "C1")], salesforce)
 
@@ -280,7 +303,7 @@ class TestConsultTask:
     def test_consult_of_another_customer_does_not_stop(self, setup) -> None:
         """別のお客様の電話コンサルは、この案件には影響しない。"""
         salesforce = FakeSalesforce(
-            tasks=[task("T1", "", "C9", subject="電話コンサル", status="対応中")],
+            tasks=[task("T1", OLD_KEY, "C9", subject="電話コンサル", status="対応中")],
             contacts=[CON1, {"Id": "CON2", "CustomerCode": "C9"}],
         )
         result = setup([job("0123456789", "C1"), job("0123456780", "C9")], salesforce)
@@ -291,7 +314,8 @@ class TestConsultTask:
     def test_task_without_consult_in_subject_is_created(self, setup) -> None:
         """対応中のタスクでも、件名が電話コンサルでなければ作る。"""
         salesforce = FakeSalesforce(
-            tasks=[task("T1", "", "C1", subject="工事の相談", status="対応中")], contacts=[CON1]
+            tasks=[task("T1", OLD_KEY, "C1", subject="工事の相談", status="対応中")],
+            contacts=[CON1],
         )
         result = setup([job("0123456789", "C1")], salesforce)
 
@@ -302,7 +326,7 @@ class TestConsultTask:
         salesforce = FakeSalesforce(
             tasks=[
                 task("T1", "012345678901", "C1"),
-                task("T2", "", "C1", subject="電話コンサル", status="対応中"),
+                task("T2", OLD_KEY, "C1", subject="電話コンサル", status="対応中"),
             ],
             contacts=[CON1],
         )
@@ -314,7 +338,8 @@ class TestConsultTask:
         """マスタで無効より先に、電話コンサルの判定を出す。"""
         FakeAccess.tables[LEAD_DAYS_MASTER.table] = contractor_master({"委託A": (15, False)})
         salesforce = FakeSalesforce(
-            tasks=[task("T1", "", "C1", subject="電話コンサル", status="対応中")], contacts=[CON1]
+            tasks=[task("T1", OLD_KEY, "C1", subject="電話コンサル", status="対応中")],
+            contacts=[CON1],
         )
         result = setup([job("0123456789", "C1")], salesforce)
 
@@ -322,7 +347,8 @@ class TestConsultTask:
 
     def test_reason_shows_subject_and_status(self, setup) -> None:
         salesforce = FakeSalesforce(
-            tasks=[task("T1", "", "C1", subject="電話コンサル", status="対応中")], contacts=[CON1]
+            tasks=[task("T1", OLD_KEY, "C1", subject="電話コンサル", status="対応中")],
+            contacts=[CON1],
         )
         result = setup([job("0123456789", "C1")], salesforce)
 
@@ -447,11 +473,9 @@ class TestNotCreatedByRule:
         assert _status(result, "0123456780") == Status.CREATED
 
     def test_same_link_key_creates_one_task(self, setup) -> None:
-        """新旧区分コードだけが違う行は連携キーが同じなので、タスクは 1 つだけ作る。"""
-        salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
-        result = setup(
-            [job("0123456789", "C1"), job("0123456789", "C1", 新旧区分コード="2")], salesforce
-        )
+        """お客様ID だけが違う行は連携キーが同じなので、タスクは 1 つだけ作る。"""
+        salesforce = FakeSalesforce(tasks=[], contacts=[CON1, {"Id": "CON2", "CustomerCode": "C2"}])
+        result = setup([job("0123456789", "C1"), job("0123456789", "C2")], salesforce)
 
         assert [row.status for row in result] == [Status.CREATED, Status.SAME_KEY]
         assert len(salesforce.inserted) == 1
@@ -596,19 +620,19 @@ class TestQueries:
         salesforce = FakeSalesforce(tasks=[], contacts=[])
         setup([job(f"000000000{index}", f"C{index}") for index in range(5)], salesforce)
 
-        # 案件 2 件ずつ 3 回。1 回ごとに、受付番号の SOQL とお客様ID の SOQL の 2 つ
+        # 案件 2 件ずつ 3 回。1 回ごとに、連携キーの SOQL と旧連携キー（お客様ID）の SOQL の 2 つ
         assert len([soql for soql in salesforce.soqls if f"FROM {TASK_OBJECT}" in soql]) == 6
 
-    def test_receipt_numbers_are_split_to_keep_soql_short(self, setup, monkeypatch) -> None:
-        """受付番号は LIKE_BATCH_SIZE 個ずつ別の SOQL にする（URL が長すぎて断られないように）。"""
-        monkeypatch.setattr(salesforce_module, "LIKE_BATCH_SIZE", 2)
+    def test_link_keys_are_split_to_keep_soql_short(self, setup, monkeypatch) -> None:
+        """連携キーは IN_BATCH_SIZE 個ずつ別の SOQL にする（URL が長すぎて断られないように）。"""
+        monkeypatch.setattr(salesforce_module, "IN_BATCH_SIZE", 2)
         salesforce = FakeSalesforce(tasks=[], contacts=[])
         setup([job(f"000000000{index}", f"C{index}") for index in range(5)], salesforce)
 
-        like_soqls = [soql for soql in salesforce.soqls if "LIKE" in soql]
-        assert [soql.count("LIKE") for soql in like_soqls] == [2, 2, 1]
+        key_soqls = [soql for soql in salesforce.soqls if f"{TASK_KEY} IN (" in soql]
+        assert [soql.count("'000000000") for soql in key_soqls] == [2, 2, 1]
         # お客様ID の IN も、タスクとコンタクトの両方で同じ数ずつに分ける
-        in_soqls = [soql for soql in salesforce.soqls if " IN (" in soql]
+        in_soqls = [soql for soql in salesforce.soqls if f"{CUSTOMER_CODE} IN (" in soql]
         assert [soql.count("'C") for soql in in_soqls] == [2, 2, 1, 2, 2, 1]
 
     def test_quote_in_customer_id_is_escaped(self, setup) -> None:
@@ -738,8 +762,8 @@ class TestReadFromExcel:
             monkeypatch,
             tasks=[
                 task("T1", "012345678901", "C1"),
-                task("T2", INVALID_KEY, "C2", subject="日程調整依頼（回線）"),
-                task("T3", "", "C4", subject="電話コンサル", status="対応中"),
+                task("T2", OLD_KEY, "C2", subject="日程調整依頼（回線）"),
+                task("T3", OLD_KEY, "C4", subject="電話コンサル", status="対応中"),
             ],
             contacts=[CON1, {"Id": "CON3", "CustomerCode": "C3"}],
         )

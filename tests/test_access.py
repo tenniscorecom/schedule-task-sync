@@ -8,7 +8,7 @@ from comken.core.table import Table
 from comken.exceptions import ComkenError, TableColumnNotFoundError, TableDuplicateKeyError
 from comken.toolbox.access import AccessDatabase
 
-from src.access import ENABLED_MASTER, RECEIPT_KIND_DIGITS, TEAM_MASTER, Job, read_masters, to_jobs
+from src.access import ENABLED_MASTER, TEAM_MASTER, Job, read_masters, to_jobs
 from tests.fakes import FakeAccess, contractor_master
 
 
@@ -29,9 +29,7 @@ def _row(**columns: object) -> dict[str, object]:
         "作業会社": "作業A",
         "施工班": "",
         "ルート局": "",
-        "受付区分": "回線新規契約",
         "光テレビ要否": "否",
-        "新旧区分コード": "1",
     } | columns
 
 
@@ -79,28 +77,21 @@ def test_tv_job_is_made_only_when_needed(value, works) -> None:
     assert [job.work_type_name for job in _jobs([_row(光テレビ要否=value)])] == works
 
 
-def test_eleventh_digit_follows_receipt_kind(monkeypatch) -> None:
-    monkeypatch.setitem(RECEIPT_KIND_DIGITS, "別の区分", "1")
-    new_line, other, unknown = _jobs(
-        [_row(), _row(受付区分="別の区分"), _row(受付区分="知らない区分")]
-    )
+def test_link_key_is_receipt_no_zero_and_work_type() -> None:
+    """連携キーは受付番号 10 桁 + 0 + 工事（回線 1・光テレビ 2）。"""
+    line, tv = _jobs([_row(光テレビ要否="要")])
 
-    assert new_line.link_key == "012345678901"
-    assert other.link_key == "012345678911"
-    assert unknown.link_key == ""
+    assert (line.link_key, tv.link_key) == ("012345678901", "012345678902")
 
 
 def test_rows_differing_in_any_key_are_kept() -> None:
     """全部同じ行だけをまとめる。"""
-    jobs = _jobs(
-        [_row(), _row(), _row(お客様ID="C2"), _row(新旧区分コード="2"), _row(光テレビ要否="要")]
-    )
+    jobs = _jobs([_row(), _row(), _row(お客様ID="C2"), _row(光テレビ要否="要")])
 
-    assert [(job.customer_id, job.old_new, job.work_type) for job in jobs] == [
-        ("C1", "1", "1"),
-        ("C2", "1", "1"),
-        ("C1", "2", "1"),
-        ("C1", "1", "2"),
+    assert [(job.customer_id, job.work_type) for job in jobs] == [
+        ("C1", "1"),
+        ("C2", "1"),
+        ("C1", "2"),
     ]
 
 
