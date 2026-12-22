@@ -31,6 +31,7 @@ RECEIPT_QUERY = Q_受付
 OUTPUT_FOLDER = ./output
 
 [SUBJECT]
+; 値は「/」や「\」を含まない文字で書く（設定の読み込みでは場所と見なされ、Path になる）
 ; 件名にこの言葉があるタスクを、日程調整依頼とみなす
 SCHEDULE = 日程調整依頼
 ; 旧連携キーのタスクは、件名のこの言葉でどちらの工事かを見分ける
@@ -50,4 +51,5 @@ RECORD_TYPE_ID =
 WORK_CONTENTS_LINE =
 WORK_CONTENTS_TV =
 ; 本文「アポを yyyy/mm/dd 以降でお願いします。」の後ろに付ける文。要らなければ空にする
+; 値は「/」や「\」を含まない文字で書く（設定の読み込みでは場所と見なされ、Path になる）
 BODY_EXTRA = 5日開けて下さい。

@@ -111,7 +111,7 @@ def read_masters(access: AccessDatabase) -> Masters:
         return {key: value for key, value in pairs.items() if normalize(value)}
 
     return Masters(
-        lead_days={key: int(normalize(days)) for key, days in lookup(LEAD_DAYS_MASTER).items()},
+        lead_days={key: _lead_days(key, days) for key, days in lookup(LEAD_DAYS_MASTER).items()},
         work_company_ids={key: str(value) for key, value in lookup(WORK_COMPANY_MASTER).items()},
         owner_ids={key: str(value) for key, value in lookup(OWNER_MASTER).items()},
         team_by_route={key: normalize(value) for key, value in lookup(TEAM_MASTER).items()},
@@ -123,6 +123,23 @@ def read_masters(access: AccessDatabase) -> Masters:
             if not is_enabled(key, value)
         ),
     )
+
+
+def _lead_days(contractor: str, value: object) -> int:
+    """工事委託会社の「日数」を数にする。
+
+    数でない値（「15日」「未定」）ではアポの日付を計算できない。どの会社のどの値が
+    悪いのかを示して止められるよう、Access の設定の直し方まで書く。
+    """
+    try:
+        return int(normalize(value))
+    except ValueError:
+        raise ComkenError(
+            f"{LEAD_DAYS_MASTER.table} の「{LEAD_DAYS_MASTER.value}」が数ではありません"
+            f"（工事委託会社「{contractor}」の値: {value!r}）。\n"
+            f"対処: Access の {LEAD_DAYS_MASTER.table} の"
+            f"「{LEAD_DAYS_MASTER.value}」列を数にしてください。"
+        ) from None
 
 
 def is_enabled(contractor: str, value: object) -> bool:

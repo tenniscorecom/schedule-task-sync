@@ -155,6 +155,19 @@ class TestLineAndTv:
         link_keys = [record[TASK_KEY] for _, record in salesforce.inserted]
         assert link_keys == ["012345678901", "012345678902"]
 
+    def test_same_customer_id_is_asked_only_once(self, setup, monkeypatch) -> None:
+        """回線と光テレビで同じお客様ID でも、コンタクトを 2 回取らない。
+
+        200 件ずつに分けて問い合わせると、同じお客様ID が別の分割にまたがったとき
+        同じコンタクトの Id が 2 回入り、「コンタクトが複数ある」になる。
+        """
+        monkeypatch.setattr(salesforce_module, "IN_BATCH_SIZE", 1)
+        salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
+        result = setup([job("0123456789", "C1", 光テレビ要否="要")], salesforce)
+
+        assert [row.status for row in result] == [Status.CREATED, Status.CREATED]
+        assert len(salesforce.inserted) == 2
+
     def test_only_missing_one_is_created(self, setup) -> None:
         salesforce = FakeSalesforce(tasks=[task("T1", "012345678901", "C1")], contacts=[CON1])
         result = setup([job("0123456789", "C1", 光テレビ要否="要")], salesforce)
@@ -763,6 +776,18 @@ class TestStopsBeforeReadingAccess:
         with pytest.raises(ComkenError, match="見出しがありません"):
             run()
 
+    def test_body_extra_with_slash_stops_first(self, setup, tmp_path, monkeypatch) -> None:
+        """追加文に「/」が入ると、値が Path になって本文が壊れるので、Access を読む前に止める。"""
+        monkeypatch.setattr(
+            run_module,
+            "config",
+            write_config(tmp_path, name="extra.ini", body_extra="平日/祝日"),
+        )
+        self._access_must_not_open(monkeypatch)
+
+        with pytest.raises(ComkenError, match="BODY_EXTRA"):
+            run()
+
 
 class TestCreatedDays:
     """作成日が TASK_CREATED_DAYS 日より前のタスクは、無いものとして扱う。"""
@@ -864,6 +889,20 @@ class TestReadFromExcel:
 
         with pytest.raises(ComkenError, match=r"タスク.*見出しがありません"):
             setup([job("0123456789", "C1")], FakeSalesforce(tasks=[], contacts=[]))
+
+    def test_import_list_is_written_in_dry_run(self, setup, tmp_path, monkeypatch) -> None:
+        """取り込む CSV は dry-run でも書く（作らずに中身を確かめるため）。"""
+        self._use_excel(tmp_path, monkeypatch, tasks=[], contacts=[CON1])
+
+        with dry_run():
+            setup([job("0123456789", "C1")], FakeSalesforce(tasks=[], contacts=[]))
+
+        (path,) = (tmp_path / "out").glob("取り込むタスク_*.csv")
+        with CSV(path, read_only=True) as csv:
+            rows = csv.read().to_rows()
+        assert [(row[TASK_KEY], row[TASK_SUBJECT], row[TASK_CONTACT]) for row in rows] == [
+            ("012345678901", "日程調整依頼（回線）", "CON1")
+        ]
 
 
 class TestReviewFixes:

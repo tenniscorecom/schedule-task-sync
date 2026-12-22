@@ -127,7 +127,10 @@ def judge_all(
     for start in range(0, len(result), CHUNK_SIZE):
         chunk = [row.job for row in result[start : start + CHUNK_SIZE]]
         # 空のお客様ID は探しようがないので、ここで 1 回だけ除く
-        customer_ids = [job.customer_id for job in chunk if job.customer_id]
+        # 同じお客様ID が 2 つの案件（回線工事と光テレビ）に入ることがあり、そのままだと
+        # 200 件ずつに分けたときに別の分割にまたがって同じコンタクトの Id が 2 回入り、
+        # 「コンタクトが複数ある」になってタスクを作らない。順番を保ったまま重複を除く
+        customer_ids = list(dict.fromkeys(job.customer_id for job in chunk if job.customer_id))
         tasks = read_tasks([job.link_key for job in chunk], customer_ids)
         contacts = read_contacts(customer_ids)
         # 取ったタスクとコンタクトを使って、1 件ずつ判定する

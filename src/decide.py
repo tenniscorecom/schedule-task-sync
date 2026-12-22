@@ -28,24 +28,52 @@ class Subjects(NamedTuple):
         return self.new_format.format(日程調整=self.schedule, 工事=self.words[work_type])
 
 
+def read_text_value(section: object, section_name: str, key: str) -> str:
+    """config.ini の値を、文字として読む。
+
+    値に「/」や「\\」が入ると、comken の Config はキー名に関係なくそれを「場所」とみなして
+    Path にする。文字でない値（Path・一覧・真偽値）は件名や本文にそのまま入れると
+    壊れた文字列になるので、止めてどのキーがどうなっているかを出す。
+    """
+    value = getattr(section, key)
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        raise ComkenError(
+            f"config.ini の [{section_name}] {key} が文字ではありません: {value!r}\n"
+            "文字でない値（Path や一覧）は、件名や本文に壊れた文字列として入ります。\n"
+            "「/」や「\\」は使えません"
+            "（設定の読み込みでは場所と見なされ、値が Path になります）。\n"
+            "対処: 「/」「\\」を「・」など別の文字に書き換えてください。"
+        )
+    # 数字だけで書かれた値は文字にそろえる（ID の読み方と同じ）
+    return str(value)
+
+
 def read_subjects(section: object) -> Subjects:
     """config.ini の [SUBJECT] を読む。
 
     作る件名に {日程調整} と {工事} が無いと、次の実行で自分の作ったタスクを見分けられず、
     同じタスクを毎回作ってしまうので止まる。
     """
-    subjects = Subjects(
-        schedule=section.SCHEDULE,
-        words={LINE_WORK: section.LINE, TV_WORK: section.TV},
-        consult=section.CONSULT,
-        new_format=section.NEW,
-    )
+    # 5 つとも文字でなければならない（/ や \ を含むと Path になる）
+    values = {
+        "SCHEDULE": read_text_value(section, "SUBJECT", "SCHEDULE"),
+        "LINE": read_text_value(section, "SUBJECT", "LINE"),
+        "TV": read_text_value(section, "SUBJECT", "TV"),
+        "CONSULT": read_text_value(section, "SUBJECT", "CONSULT"),
+        "NEW": read_text_value(section, "SUBJECT", "NEW"),
+    }
     # 空の言葉はどの件名にも含まれるとみなされ、判定が全部「作成済み」側に倒れる
-    if empty := [key for key in ("SCHEDULE", "LINE", "TV", "CONSULT") if not getattr(section, key)]:
+    if empty := [key for key in ("SCHEDULE", "LINE", "TV", "CONSULT") if not values[key]]:
         raise ComkenError(
             f"config.ini の [SUBJECT] {', '.join(empty)} が空です。\n"
             "対処: 件名に入っている言葉（例: 日程調整依頼）を書いてください。"
         )
+    subjects = Subjects(
+        schedule=values["SCHEDULE"],
+        words={LINE_WORK: values["LINE"], TV_WORK: values["TV"]},
+        consult=values["CONSULT"],
+        new_format=values["NEW"],
+    )
     if "{日程調整}" not in subjects.new_format or "{工事}" not in subjects.new_format:
         raise ComkenError(
             f"config.ini の [SUBJECT] NEW に {{日程調整}} と {{工事}} の両方が要ります: "

@@ -8,7 +8,7 @@ from comken.core.table import Table
 from comken.exceptions import ComkenError, TableColumnNotFoundError, TableDuplicateKeyError
 from comken.toolbox.access import AccessDatabase
 
-from src.access import ENABLED_MASTER, TEAM_MASTER, Job, read_masters, to_jobs
+from src.access import ENABLED_MASTER, LEAD_DAYS_MASTER, TEAM_MASTER, Job, read_masters, to_jobs
 from tests.fakes import FakeAccess, contractor_master
 
 
@@ -104,6 +104,15 @@ def test_enabled_flag_of_contractor(value, is_enabled) -> None:
     FakeAccess.tables[ENABLED_MASTER.table] = contractor_master({"委託A": (15, value)})
 
     assert ("委託A" not in read_masters(_access()).disabled_contractors) == is_enabled
+
+
+def test_lead_days_must_be_a_number() -> None:
+    """「日数」が数でない値のとき、どの会社かも分かる形で止まる。"""
+    FakeAccess.reset(Table([], []))
+    FakeAccess.tables[LEAD_DAYS_MASTER.table] = contractor_master({"委託A": ("15日", True)})
+
+    with pytest.raises(ComkenError, match="委託A"):
+        read_masters(_access())
 
 
 @pytest.mark.parametrize("value", ["True", "有効", -1, 1])

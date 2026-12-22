@@ -11,7 +11,7 @@ from comken.core.dates import today
 from comken.exceptions import ComkenError
 
 from src.access import LINE_WORK, TV_WORK, Job, Masters
-from src.decide import Subjects
+from src.decide import Subjects, read_text_value
 from src.salesforce import (
     TASK_APPOINT_STATUS,
     TASK_BODY,
@@ -59,7 +59,7 @@ def read_new_task_config(section: object) -> NewTaskConfig:
             LINE_WORK: values["WORK_CONTENTS_LINE"],
             TV_WORK: values["WORK_CONTENTS_TV"],
         },
-        body_extra=str(section.BODY_EXTRA).strip(),
+        body_extra=read_text_value(section, "NEW_TASK", "BODY_EXTRA").strip(),
     )
 
 
