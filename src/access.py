@@ -106,27 +106,27 @@ def read_masters(access: AccessDatabase) -> Masters:
 
     # マスタの表を「キー → 値」の辞書にする（例: 作業会社の名前 → Salesforce の ID）。
     # 値が空の行は、マスタに無いのと同じにする（空の ID でタスクを作らず「マスタに無い」にする）
-    def lookup(table: Table, master: Master) -> dict[str, object]:
+    def lookup(master: Master, *, use_first_row: bool = False) -> dict[str, object]:
+        table = access.read_table(master.table)
+        if use_first_row:
+            table = _first_rows(table, master.key)
         pairs = table.lookup(master.key, master.value)
         return {key: value for key, value in pairs.items() if normalize(value)}
 
-    # 工事委託会社のマスタだけは、同じ会社が何行もあることがあるので、先の行だけを使う
-    # （日数と有効は同じ行の値になる）。ほかのマスタは、同じキーが 2 行あれば止まる
-    contractors = _first_rows(access.read_table(LEAD_DAYS_MASTER.table), LEAD_DAYS_MASTER.key)
-    work_companies = lookup(access.read_table(WORK_COMPANY_MASTER.table), WORK_COMPANY_MASTER)
-    owners = lookup(access.read_table(OWNER_MASTER.table), OWNER_MASTER)
-    teams = lookup(access.read_table(TEAM_MASTER.table), TEAM_MASTER)
-    enabled = contractors.lookup(ENABLED_MASTER.key, ENABLED_MASTER.value)
+    # 作業会社のマスタだけは、同じ会社が何行もあることがあるので、最初の行を使う。
+    # ほかのマスタは、同じキーが 2 行あれば止まる
+    work_companies = lookup(WORK_COMPANY_MASTER, use_first_row=True)
     return Masters(
-        lead_days={
-            key: _lead_days(key, days)
-            for key, days in lookup(contractors, LEAD_DAYS_MASTER).items()
-        },
+        lead_days={key: _lead_days(key, days) for key, days in lookup(LEAD_DAYS_MASTER).items()},
         work_company_ids={key: str(value) for key, value in work_companies.items()},
-        owner_ids={key: str(value) for key, value in owners.items()},
-        team_by_route={key: normalize(value) for key, value in teams.items()},
+        owner_ids={key: str(value) for key, value in lookup(OWNER_MASTER).items()},
+        team_by_route={key: normalize(value) for key, value in lookup(TEAM_MASTER).items()},
         disabled_contractors=frozenset(
-            key for key, value in enabled.items() if not is_enabled(key, value)
+            key
+            for key, value in access.read_table(ENABLED_MASTER.table)
+            .lookup(ENABLED_MASTER.key, ENABLED_MASTER.value)
+            .items()
+            if not is_enabled(key, value)
         ),
     )
 

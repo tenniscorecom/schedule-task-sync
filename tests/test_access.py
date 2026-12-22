@@ -8,7 +8,15 @@ from comken.core.table import Table
 from comken.exceptions import ComkenError, TableColumnNotFoundError, TableDuplicateKeyError
 from comken.toolbox.access import AccessDatabase
 
-from src.access import ENABLED_MASTER, LEAD_DAYS_MASTER, TEAM_MASTER, Job, read_masters, to_jobs
+from src.access import (
+    ENABLED_MASTER,
+    LEAD_DAYS_MASTER,
+    TEAM_MASTER,
+    WORK_COMPANY_MASTER,
+    Job,
+    read_masters,
+    to_jobs,
+)
 from tests.fakes import FakeAccess, contractor_master
 
 
@@ -69,18 +77,13 @@ def test_duplicate_key_in_master_stops() -> None:
         read_masters(_access())
 
 
-@pytest.mark.parametrize("first_enabled", [True, False])
-def test_first_row_is_used_when_contractor_is_duplicated(first_enabled) -> None:
-    """工事委託会社だけは重複しても止まらず、日数・有効とも最初の行の値を使う。"""
+def test_first_row_is_used_when_work_company_is_duplicated() -> None:
+    """作業会社だけは重複しても止まらず、最初の行の ID を使う。"""
     FakeAccess.reset(Table([], []))
-    FakeAccess.tables[LEAD_DAYS_MASTER.table] = contractor_master(
-        {"委託A": (15, first_enabled), " 委託A ": (31, not first_enabled)}  # そろえると同じ会社
-    )
+    # そろえると同じ会社
+    FakeAccess.set_master(WORK_COMPANY_MASTER, {"作業A": "ID1", " 作業A ": "ID2"})
 
-    masters = read_masters(_access())
-
-    assert masters.lead_days == {"委託A": 15}
-    assert ("委託A" not in masters.disabled_contractors) == first_enabled
+    assert read_masters(_access()).work_company_ids == {"作業A": "ID1"}
 
 
 @pytest.mark.parametrize(
