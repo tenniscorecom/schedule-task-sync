@@ -7,12 +7,12 @@ Salesforce の日程調整依頼タスク（カスタムオブジェクト「タ
 | `タスク作成.bat` | 受付システムの案件（Access のパススルークエリで読む）とタスクを突き合わせ、タスクが無い案件に先行アポのタスクを作る | `RUN.DRY_RUN` |
 | `本アポ切替.bat` | 工事準備完了日が入った先行アポのタスクを、本アポに切り替える（件名と本文を変える） | `RUN.SWITCH_DRY_RUN` |
 
-2 つは別々に動き、片方が止まってももう片方は動きます。入口は `main.py` 1 つで、引数（`create`・`switch`）で選びます。引数が無い・違うときは使い方を出して終了コード 2 で止まります。`config.ini` と Salesforce の API 名（`src/salesforce.py`）は共通です。
+2 つは別々に動き、片方が止まってももう片方は動きます。入口は `main.py` 1 つで、引数（`create`・`switch`）で選びます。引数が無い・違うときは使い方を出して終了コード 2 で止まります。`config.ini` と Salesforce の API 名（`src/salesforce.py`）、結果のまとめ方（`src/result.py`）は共通です。
 
 ```text
 タスク作成.bat     → python main.py create → src/create/   タスク作成だけで使う
 本アポ切替.bat     → python main.py switch → src/switch/   本アポ切替だけで使う
-config.ini・src/salesforce.py                              両方で使う
+config.ini・src/salesforce.py・src/result.py                両方で使う（src/result.py は結果の区分・件数のログ・CSV の書き方・Excel の読み方）
 ```
 
 ## 運用（RPA から動かす）

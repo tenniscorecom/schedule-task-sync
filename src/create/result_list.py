@@ -5,12 +5,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from comken.core.dates import now
-from comken.runtime import dry_run, is_dry_run
-from comken.toolbox.csv import CSV
-
 from src.create.access import Job
-from src.create.decide import OUTCOMES, Outcome
+from src.create.decide import OUTCOMES
+from src.result import Outcome, write_csv
 
 logger = logging.getLogger(__name__)
 
@@ -43,8 +40,6 @@ class Judgement:
 
 def write_result_list(result: list[Judgement], folder: Path) -> Path | None:
     """全部の案件を CSV に書き、書いたファイルを返す。案件が 0 件なら書かない。"""
-    if not result:
-        return None
     rows = [
         {
             "お客様ID": row.job.customer_id,
@@ -55,14 +50,7 @@ def write_result_list(result: list[Judgement], folder: Path) -> Path | None:
         }
         for row in result
     ]
-    # 前の結果を上書きしないよう、ファイル名に日時を入れる。
-    # dry-run の結果は、ファイル名だけで本番の結果と見分けられるよう名前の最後に付ける
-    suffix = "_dry-run" if is_dry_run() else ""
-    path = folder / f"タスク作成結果_{now():%Y%m%d_%H%M%S}{suffix}.csv"
-    # 作る前に中身を確かめるための CSV でもあるので、dry-run でもファイルは書く
-    with dry_run(False), CSV(path) as csv:
-        csv.replace(rows)
-    return path
+    return write_csv(rows, folder, "タスク作成結果")
 
 
 def write_import_list(result: list[Judgement], folder: Path) -> Path | None:
@@ -71,10 +59,4 @@ def write_import_list(result: list[Judgement], folder: Path) -> Path | None:
     見出しは API 名。取り込むときに項目の対応付けを確かめる。作るタスクが 0 件なら書かない。
     """
     records = [row.record for row in result if row.outcome == Outcome.NOT_SENT]
-    if not records:
-        return None
-    path = folder / f"取り込むタスク_{now():%Y%m%d_%H%M%S}.csv"
-    # 取り込む前に中身を確かめるファイルなので、dry-run でも書く
-    with dry_run(False), CSV(path) as csv:
-        csv.replace(records)
-    return path
+    return write_csv(records, folder, "取り込むタスク", mark_dry_run=False)

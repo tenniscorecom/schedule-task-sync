@@ -10,7 +10,6 @@
 """
 
 import logging
-from collections import Counter
 
 from comken import config
 from comken.exceptions import SalesforceError, SalesforceRequestError
@@ -18,15 +17,16 @@ from comken.runtime import is_dry_run
 from comken.toolbox.salesforce.client import SalesforceBase
 from comken.toolbox.salesforce.sites import Solution
 
+from src.result import Outcome, report, report_on_error
 from src.salesforce import Task2
 from src.switch.excel_source import read_ready_tasks
 from src.switch.main_task import build_changes, find_ready_tasks
-from src.switch.result_list import Outcome, Switch, write_import_list, write_result_list
+from src.switch.result_list import Switch, write_import_list, write_result_list
 
 logger = logging.getLogger(__name__)
 
 # ログに件数を出す順
-OUTCOME_ORDER = [Outcome.CHANGED, Outcome.REJECTED, Outcome.UNKNOWN, Outcome.NOT_SENT]
+OUTCOME_ORDER = [Outcome.SUCCEEDED, Outcome.REJECTED, Outcome.UNKNOWN, Outcome.NOT_SENT]
 # Salesforce 側の不調（5xx）。変わっていることもあるので「断られた」とは分ける
 HTTP_SERVER_ERROR = 500
 
@@ -43,7 +43,7 @@ def run() -> list[Switch]:
         # 送らずに、Salesforce の Web 画面から取り込む CSV に書く（結果は「未送信」のまま）
         if path := write_import_list(result, config.RESULT.OUTPUT_FOLDER):
             logger.info("Web から取り込む CSV を書きました: %s", path)
-        report(result)
+        report(result, OUTCOME_ORDER, write_result_list, config.RESULT.OUTPUT_FOLDER)
         return result
     # ここでログインする（認証情報が無い・違うなら、ここで止まる）
     with Solution(sandbox=config.SALESFORCE.SANDBOX) as salesforce:
@@ -59,10 +59,10 @@ def run() -> list[Switch]:
                     switch_task(salesforce, row)
         except BaseException:
             # 途中で止まった（Ctrl+C も含む）。そこまでの結果を残してから、元のエラーで止まる
-            _report_on_error(result)
+            report_on_error(result, OUTCOME_ORDER, write_result_list, config.RESULT.OUTPUT_FOLDER)
             raise
     # ── 3. 結果をログと CSV に出す ──
-    report(result)
+    report(result, OUTCOME_ORDER, write_result_list, config.RESULT.OUTPUT_FOLDER)
     return result
 
 
@@ -84,24 +84,4 @@ def switch_task(salesforce: SalesforceBase, row: Switch) -> None:
         row.reason = str(error)
         raise
     else:
-        row.outcome = Outcome.CHANGED
-
-
-def report(result: list[Switch]) -> None:
-    """結果ごとの件数をログに出し、全部のタスクの結果を CSV に書く。"""
-    counts = Counter(row.outcome for row in result)
-    for outcome in OUTCOME_ORDER:
-        # 人が見る必要がある結果は、1 件でもあれば警告で出す
-        needs_look = outcome in (Outcome.REJECTED, Outcome.UNKNOWN)
-        level = logging.WARNING if needs_look and counts[outcome] else logging.INFO
-        logger.log(level, "[件数] %s: %d 件", outcome, counts[outcome])
-    if path := write_result_list(result, config.RESULT.OUTPUT_FOLDER):
-        logger.info("結果の CSV を書きました（理由は CSV を見る）: %s", path)
-
-
-def _report_on_error(result: list[Switch]) -> None:
-    """止まったときの結果を出す。ここで失敗しても、止まった元のエラーを隠さない。"""
-    try:
-        report(result)
-    except Exception:
-        logger.exception("止まった時点の結果を CSV に書けませんでした（止まった原因は次のエラー）")
+        row.outcome = Outcome.SUCCEEDED

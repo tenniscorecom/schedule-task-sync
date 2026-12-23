@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 from src.create.access import OLD_KEY, Job, Masters
 from src.create.find_tasks import Task
+from src.result import Outcome
 
 # 電話コンサルのタスクがこの状況なら、日程調整依頼のタスクは作らない
 CONSULT_ACTIVE_STATUSES = frozenset({"対応中", "未着手"})
@@ -24,18 +25,6 @@ class Subjects(NamedTuple):
     def new_subject(self, work_type: str) -> str:
         """作るタスクの件名（例: ◼︎先行アポ 日程調整依頼(回線_ホーム)）。"""
         return self.new_format.format(日程調整=self.schedule, 工事=self.words[work_type])
-
-
-class Outcome:
-    """判定を大きく分けたもの。結果の CSV の「結果」列と、ログの件数。"""
-
-    CREATED = "成功済み"  # 作った
-    REJECTED = "失敗"  # Salesforce に断られた。理由は Salesforce が返した文
-    UNKNOWN = "結果不明"  # 送ったが返事が無い。次の実行で連携キーから分かる
-    NOT_SENT = "未送信"  # 作る案件だが、送っていない（dry-run・途中で止まった）
-    NOT_JUDGED = "未判定"  # 判定の前に止まった
-    NOT_NEEDED = "作成不要"  # タスクがもうある・作らない決まり
-    NEEDS_CHECK = "要確認"  # 作りたいが作れない。人が確かめて直す
 
 
 class Status:
@@ -76,7 +65,7 @@ OUTCOMES = {
     Status.NO_MASTER: Outcome.NEEDS_CHECK,
     Status.SAME_KEY: Outcome.NOT_NEEDED,
     Status.TO_CREATE: Outcome.NOT_SENT,
-    Status.CREATED: Outcome.CREATED,
+    Status.CREATED: Outcome.SUCCEEDED,
     Status.REJECTED: Outcome.REJECTED,
     Status.UNKNOWN: Outcome.UNKNOWN,
 }

@@ -3,6 +3,7 @@
 Salesforce 側で名前が変わったら、直すのはこのファイルだけ。タスク作成（src/create）と
 本アポ切替（src/switch）のどちらかでしか使わない項目も、ここに置く。
 使う側は ``from src.salesforce import Task2`` として ``Task2.SUBJECT`` のように書く。
+定数の名前は soql-collector が書き出す ``API名.py`` と同じにしてある（そこから行を写せる）。
 """
 
 
@@ -11,14 +12,14 @@ class Task2:
 
     OBJECT = "Task2__c"
     SUBJECT = "Subject__c"
-    KEY = "LinkKey__c"  # 連携キー
+    LINK_KEY = "LinkKey__c"  # 連携キー
     CONTACT = "Contact__c"
     BODY = "Body__c"
     WORK_COMPANY = "WorkCompany__c"
-    OWNER = "OwnerId"
+    OWNER_ID = "OwnerId"
     # タスクの状況（対応中・未着手など）。社内で確かめた名前（2026-12-21）
     STATUS = "Status__c"
-    CREATED = "CreatedDate"  # 作成日時
+    CREATED_DATE = "CreatedDate"  # 作成日時
     # カスタマーコード（お客様ID）。タスクのお客様ID はタスク自身のこの項目で見る
     # （紐付いたコンタクトの値は使わない）
     CUSTOMER_CODE = "CustomerCode__c"
@@ -30,7 +31,7 @@ class Task2:
     PRIORITY = "Priority__c"  # プライオリティ
     APPOINT_STATUS = "AppointStatus__c"  # アポイントステータス
     WORK_CONTENTS = "WorkContents__c"  # 作業内容
-    RECORD_TYPE = "RecordTypeId"  # レコードタイプ
+    RECORD_TYPE_ID = "RecordTypeId"  # レコードタイプ
     # API が使えない間に読む Excel の、テーブル名（「テーブル デザイン」で付ける名前）
     TABLE = "タスク"
 

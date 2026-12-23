@@ -83,11 +83,11 @@ class FakeSalesforce:
                     yield {"Id": contact["Id"], Contact.CUSTOMER_CODE: contact["CustomerCode"]}
             return
         assert f"FROM {Task2.OBJECT}\n" in soql
-        keys = _in_values(soql, Task2.KEY)
+        keys = _in_values(soql, Task2.LINK_KEY)
         # 旧連携キーのタスクは、旧連携キーの条件と一緒に聞いたときだけ、カスタマーコードで当たる
         old_customers = (
             _in_values(soql, Task2.CUSTOMER_CODE)
-            if f"{Task2.KEY} = '{OLD_KEY}' AND {Task2.CUSTOMER_CODE} IN (" in soql
+            if f"{Task2.LINK_KEY} = '{OLD_KEY}' AND {Task2.CUSTOMER_CODE} IN (" in soql
             else set()
         )
         for task in _recent_tasks(self.tasks, soql):
@@ -97,7 +97,7 @@ class FakeSalesforce:
             row = {"Id": task["Id"]}
             # SELECT に書いていない項目は返らない（書き忘れをテストで見つけるため）
             for field, value in (
-                (Task2.KEY, task["Key"]),
+                (Task2.LINK_KEY, task["Key"]),
                 (Task2.SUBJECT, task["Subject"]),
                 (Task2.STATUS, task["Status"]),
                 (Task2.CONTACT, task["Contact"]),
@@ -118,7 +118,7 @@ class FakeSalesforce:
         failures: list[tuple[int, str]] = []
         for start in range(0, len(records), self.batch_size):
             batch = records[start : start + self.batch_size]
-            self.sent.append([data[Task2.KEY] for data in batch])
+            self.sent.append([data[Task2.LINK_KEY] for data in batch])
             contact_ids = {data.get(Task2.CONTACT) for data in batch}
             stop: SalesforceError | None = None
             if contact_ids & self.disconnected_contacts:
@@ -157,7 +157,7 @@ def _in_values(soql: str, field: str) -> set[str]:
 
 def _recent_tasks(tasks: list[dict[str, str]], soql: str) -> list[dict[str, str]]:
     """SOQL の作成日の条件（LAST_N_DAYS）に入るタスク。条件が無ければ止める（書き忘れ検出）。"""
-    days = re.search(rf"{Task2.CREATED} = LAST_N_DAYS:(\d+) AND ", soql)
+    days = re.search(rf"{Task2.CREATED_DATE} = LAST_N_DAYS:(\d+) AND ", soql)
     assert days, "SOQL に作成日の条件がありません"
     since = today() - dt.timedelta(days=int(days.group(1)))
     return [task for task in tasks if dt.date.fromisoformat(task["Created"][:10]) >= since]
@@ -313,12 +313,12 @@ def write_salesforce_excel(
     task_columns = task_columns or TASK_COLUMNS
     task_keys = {
         "Id": "Id",
-        Task2.KEY: "Key",
+        Task2.LINK_KEY: "Key",
         Task2.SUBJECT: "Subject",
         Task2.STATUS: "Status",
         Task2.CONTACT: "Contact",
         Task2.CUSTOMER_CODE: "CustomerCode",
-        Task2.CREATED: "Created",
+        Task2.CREATED_DATE: "Created",
     }
     contact_keys = {"Id": "Id", Contact.CUSTOMER_CODE: "CustomerCode"}
     book = Workbook()

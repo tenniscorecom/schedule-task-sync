@@ -12,16 +12,18 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from comken.core.text import normalize
-from comken.exceptions import ComkenError
 from comken.toolbox.excel import Excel
 
 from src.create.access import OLD_KEY
 from src.create.find_tasks import CONTACT_FIELDS, TASK_FIELDS, Task
+from src.result import cell_date, read_table
 from src.salesforce import Contact, Task2
 
 # テーブルに要る見出しは、SOQL の SELECT と同じ一覧（src/create/find_tasks.py）。
 # タスクは、API なら WHERE で絞る作成日時も、Excel では読んで絞るので足す
-TASK_COLUMNS = [*TASK_FIELDS, Task2.CREATED]
+TASK_COLUMNS = [*TASK_FIELDS, Task2.CREATED_DATE]
+# 突き合わせに使う列。数値のセルだと先頭の 0 が消え、タスクを見つけられずに二重に作る
+TEXT_COLUMNS = [Task2.LINK_KEY, Task2.CUSTOMER_CODE]
 
 
 class ExcelSource:
@@ -30,19 +32,20 @@ class ExcelSource:
     def __init__(self, path: Path, created_since: dt.date) -> None:
         """``created_since`` より前に作られたタスクは読まない（API の LAST_N_DAYS と同じ）。"""
         with Excel(path, read_only=True) as excel:
-            task_rows = _read(excel, Task2.TABLE, TASK_COLUMNS)
-            contact_rows = _read(excel, Contact.TABLE, CONTACT_FIELDS)
+            task_rows = read_table(excel, Task2.TABLE, TASK_COLUMNS, TEXT_COLUMNS)
+            contact_rows = read_table(excel, Contact.TABLE, CONTACT_FIELDS, TEXT_COLUMNS)
         tasks = [
             Task(
                 task_id=str(row["Id"]),
-                key=str(row[Task2.KEY]).strip(),
+                key=str(row[Task2.LINK_KEY]).strip(),
                 subject=normalize(row[Task2.SUBJECT]),
                 status=normalize(row[Task2.STATUS]),
                 has_contact=bool(row[Task2.CONTACT]),
                 customer_id=normalize(row[Task2.CUSTOMER_CODE]),
             )
             for number, row in enumerate(task_rows, start=2)
-            if _created_date(row[Task2.CREATED], number) >= created_since
+            if cell_date(row[Task2.CREATED_DATE], Task2.TABLE, Task2.CREATED_DATE, number)
+            >= created_since
         ]
         # 毎回全部をなめると遅いので、連携キーと、旧連携キーのタスクのお客様ID で引けるようにする
         self._by_key: dict[str, list[Task]] = {}
@@ -78,43 +81,3 @@ class ExcelSource:
             for customer_id in customer_ids
             if customer_id in self._contacts
         }
-
-
-# 突き合わせに使う列。数値のセルだと先頭の 0 が消え、タスクを見つけられずに二重に作る
-TEXT_COLUMNS = [Task2.KEY, Task2.CUSTOMER_CODE]
-
-
-def _created_date(value: object, number: int) -> dt.date:
-    """作成日時のセルを日付にする。日付のセルと、書き出したままの文字（2026-12-01T03:00:00.000Z）を読む。"""
-    if isinstance(value, dt.datetime):
-        return value.date()
-    if isinstance(value, dt.date):
-        return value
-    try:
-        return dt.date.fromisoformat(normalize(value)[:10].replace("/", "-"))
-    except ValueError:
-        raise ComkenError(
-            f"Excel のテーブル「{Task2.TABLE}」の「{Task2.CREATED}」が日付として読めません"
-            f"（{number} 行目: {value!r}）。\n"
-            "対処: Salesforce から書き出したままの値"
-            "（例: 2026-12-01T03:00:00.000Z）を貼ってください。"
-        ) from None
-
-
-def _read(excel: Excel, table: str, columns: list[str]) -> list[dict]:
-    """テーブルを読み、要る見出しがそろっているか・突き合わせる列が文字かを確かめる。"""
-    rows = excel.read_table(table)
-    if missing := [column for column in columns if column not in rows.columns]:
-        raise ComkenError(
-            f"Excel のテーブル「{table}」に見出しがありません: {', '.join(missing)}\n"
-            f"対処: 見出しを API 名（{', '.join(columns)}）にして書き出し直してください。"
-        )
-    for number, row in enumerate(rows, start=2):
-        for column in TEXT_COLUMNS:
-            if column in row and not isinstance(row[column], str):
-                raise ComkenError(
-                    f"Excel のテーブル「{table}」の「{column}」が数値になっています"
-                    f"（{number} 行目: {row[column]!r}）。先頭の 0 が消えていることがあります。\n"
-                    "対処: その列の書式を「文字列」にしてから、値を貼り直してください。"
-                )
-    return rows.to_rows()

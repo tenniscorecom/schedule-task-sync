@@ -15,7 +15,14 @@ from src.salesforce import Contact, Task2, soql_list
 IN_BATCH_SIZE = 200
 # 取る項目。SOQL の SELECT にも、Excel から読むときに要る見出しにも、この一覧を使う
 # （足すのはここだけ。src/create/excel_source.py も同じ一覧を見る）
-TASK_FIELDS = ["Id", Task2.KEY, Task2.SUBJECT, Task2.STATUS, Task2.CONTACT, Task2.CUSTOMER_CODE]
+TASK_FIELDS = [
+    "Id",
+    Task2.LINK_KEY,
+    Task2.SUBJECT,
+    Task2.STATUS,
+    Task2.CONTACT,
+    Task2.CUSTOMER_CODE,
+]
 CONTACT_FIELDS = ["Id", Contact.CUSTOMER_CODE]
 
 
@@ -46,12 +53,12 @@ def find_tasks(
     """
     # SOQL は URL に載るので、IN_BATCH_SIZE 個ずつに分けて聞く（長すぎると断られる）
     where_clauses = [
-        f"{Task2.KEY} IN ({soql_list(list(batch))})"
+        f"{Task2.LINK_KEY} IN ({soql_list(list(batch))})"
         for batch in batched(dict.fromkeys(link_keys), IN_BATCH_SIZE, strict=False)
     ]
     # 連携キーを入れられなかった昔のタスクは、旧連携キーとカスタマーコードで探す
     where_clauses += [
-        f"{Task2.KEY} = '{OLD_KEY}' AND {Task2.CUSTOMER_CODE} IN ({soql_list(list(batch))})"
+        f"{Task2.LINK_KEY} = '{OLD_KEY}' AND {Task2.CUSTOMER_CODE} IN ({soql_list(list(batch))})"
         for batch in batched(customer_ids, IN_BATCH_SIZE, strict=False)
     ]
     # 連携キーとお客様ID の両方で当たったタスクは 1 つにまとめる（Id → 行）
@@ -60,13 +67,13 @@ def find_tasks(
         for row in salesforce.query_rows(f"""
 SELECT {", ".join(TASK_FIELDS)}
 FROM {Task2.OBJECT}
-WHERE {Task2.CREATED} = LAST_N_DAYS:{created_days} AND ({where})
+WHERE {Task2.CREATED_DATE} = LAST_N_DAYS:{created_days} AND ({where})
 """):
             rows[str(row["Id"])] = row
     return [
         Task(
             task_id=str(row["Id"]),
-            key=str(row.get(Task2.KEY, "")).strip(),
+            key=str(row.get(Task2.LINK_KEY, "")).strip(),
             subject=normalize(row.get(Task2.SUBJECT)),
             status=normalize(row.get(Task2.STATUS)),
             has_contact=bool(row.get(Task2.CONTACT)),

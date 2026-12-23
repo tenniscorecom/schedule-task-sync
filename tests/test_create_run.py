@@ -20,10 +20,12 @@ import src.create.decide as decide_module
 import src.create.find_tasks as salesforce_module
 import src.create.new_task as new_task_module
 import src.create.run as run_module
+import src.result as result_module
 from src.create.access import COL_TV_NEED, LEAD_DAYS_MASTER, OLD_KEY, OWNER_MASTER
-from src.create.decide import OUTCOMES, Outcome, Status
+from src.create.decide import OUTCOMES, Status
 from src.create.result_list import Judgement
 from src.create.run import run
+from src.result import Outcome
 from src.salesforce import Contact, Task2
 from tests.fakes import (
     RECEIPT_QUERY,
@@ -137,7 +139,7 @@ class TestLineAndTv:
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
         setup([job("0123456789", "C1", 光テレビ要否="要")], salesforce)
 
-        link_keys = [record[Task2.KEY] for _, record in salesforce.inserted]
+        link_keys = [record[Task2.LINK_KEY] for _, record in salesforce.inserted]
         assert link_keys == ["012345678901", "012345678902"]
 
     def test_same_customer_id_is_asked_only_once(self, setup, monkeypatch) -> None:
@@ -192,7 +194,7 @@ class TestLineAndTv:
         rows = [job("0123456789", "C1", 光テレビ要否="要")]
         setup(rows, salesforce)
         salesforce.tasks = [
-            task(f"T{n}", record[Task2.KEY], "C1")
+            task(f"T{n}", record[Task2.LINK_KEY], "C1")
             for n, (_, record) in enumerate(salesforce.inserted)
         ]
 
@@ -370,15 +372,15 @@ class TestCreateTask:
                 Task2.OBJECT,
                 {
                     Task2.SUBJECT: "日程調整依頼（回線）",
-                    Task2.KEY: "012345678901",
+                    Task2.LINK_KEY: "012345678901",
                     Task2.CONTACT: "CON1",
                     Task2.BODY: "アポを2027/01/16以降でお願いします。",
                     Task2.WORK_COMPANY: "WC1",
-                    Task2.OWNER: "USER1",
+                    Task2.OWNER_ID: "USER1",
                     Task2.STATUS: "未着手",
                     Task2.PRIORITY: "至急",
                     Task2.APPOINT_STATUS: "アポ未",
-                    Task2.RECORD_TYPE: "RT1",
+                    Task2.RECORD_TYPE_ID: "RT1",
                     Task2.WORK_CONTENTS: "作業内容1",
                 },
             )
@@ -413,7 +415,7 @@ class TestCreateTask:
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
         setup([job("0123456789", "C1", team="", route="局1")], salesforce)
 
-        assert salesforce.inserted[0][1][Task2.OWNER] == "USER1"
+        assert salesforce.inserted[0][1][Task2.OWNER_ID] == "USER1"
 
     def test_blank_value_in_master_is_not_created(self, setup) -> None:
         """マスタの行はあっても ID が空なら、空の所有者で作らず「マスタに無い」にする。"""
@@ -535,8 +537,8 @@ class TestResultList:
             ("0123456789", "回線工事", Outcome.NOT_NEEDED),
             ("0123456780", "回線工事", Outcome.REJECTED),
             ("0123456781", "回線工事", Outcome.NEEDS_CHECK),
-            ("0123456782", "回線工事", Outcome.CREATED),
-            ("0123456782", "光テレビ", Outcome.CREATED),
+            ("0123456782", "回線工事", Outcome.SUCCEEDED),
+            ("0123456782", "光テレビ", Outcome.SUCCEEDED),
         ]
         assert rows[0]["理由"] == f"{Status.MATCHED_BY_KEY}：タスク T1"
         # 一部だけ断られたときは、Salesforce が返した理由を残す
@@ -554,11 +556,11 @@ class TestResultList:
 
     def test_log_shows_counts_by_outcome(self, setup, caplog) -> None:
         salesforce = FakeSalesforce(tasks=[task("T1", "012345678901", "C9")], contacts=[CON1])
-        with caplog.at_level(logging.INFO, logger=run_module.__name__):
+        with caplog.at_level(logging.INFO, logger=result_module.__name__):
             setup([job("0123456789", "C1"), job("0123456780", "C1")], salesforce)
 
         counts = [record.getMessage() for record in caplog.records if "[件数]" in record.message]
-        assert f"[件数] {Outcome.CREATED}: 1 件" in counts
+        assert f"[件数] {Outcome.SUCCEEDED}: 1 件" in counts
         assert f"[件数] {Outcome.NOT_NEEDED}: 1 件" in counts
         assert f"[件数] {Outcome.UNKNOWN}: 0 件" in counts
         # 案件 1 件ずつはログに出さない（CSV を見る）
@@ -584,7 +586,7 @@ class TestStopped:
 
         rows = _read_list(tmp_path / "out")
         assert [row["結果"] for row in rows] == [
-            Outcome.CREATED,
+            Outcome.SUCCEEDED,
             Outcome.UNKNOWN,
             Outcome.NOT_SENT,
         ]
@@ -605,7 +607,7 @@ class TestStopped:
 
         rows = _read_list(tmp_path / "out")
         assert [row["結果"] for row in rows] == [
-            Outcome.CREATED,
+            Outcome.SUCCEEDED,
             Outcome.REJECTED,
             Outcome.NOT_SENT,
         ]
@@ -660,7 +662,7 @@ class TestQueries:
         salesforce = FakeSalesforce(tasks=[], contacts=[])
         setup([job(f"000000000{index}", f"C{index}") for index in range(5)], salesforce)
 
-        key_soqls = [soql for soql in salesforce.soqls if f"{Task2.KEY} IN (" in soql]
+        key_soqls = [soql for soql in salesforce.soqls if f"{Task2.LINK_KEY} IN (" in soql]
         assert [soql.count("'000000000") for soql in key_soqls] == [2, 2, 1]
         # お客様ID の IN も、タスクとコンタクトの両方で同じ数ずつに分ける
         in_soqls = [soql for soql in salesforce.soqls if f"{Contact.CUSTOMER_CODE} IN (" in soql]
@@ -820,13 +822,13 @@ class TestReadFromExcel:
         with CSV(path, read_only=True) as csv:
             rows = csv.read().to_rows()
         # 作る案件の 1 件だけ（コンタクトが無い案件は入らない）
-        assert [(row[Task2.KEY], row[Task2.SUBJECT], row[Task2.CONTACT]) for row in rows] == [
+        assert [(row[Task2.LINK_KEY], row[Task2.SUBJECT], row[Task2.CONTACT]) for row in rows] == [
             ("012345678901", "日程調整依頼（回線）", "CON1")
         ]
 
     def test_missing_column_stops(self, setup, tmp_path, monkeypatch) -> None:
         self._use_excel(
-            tmp_path, monkeypatch, tasks=[], contacts=[], task_columns=["Id", Task2.KEY]
+            tmp_path, monkeypatch, tasks=[], contacts=[], task_columns=["Id", Task2.LINK_KEY]
         )
 
         with pytest.raises(ComkenError, match=r"タスク.*見出しがありません"):
@@ -842,7 +844,7 @@ class TestReadFromExcel:
         (path,) = (tmp_path / "out").glob("取り込むタスク_*.csv")
         with CSV(path, read_only=True) as csv:
             rows = csv.read().to_rows()
-        assert [(row[Task2.KEY], row[Task2.SUBJECT], row[Task2.CONTACT]) for row in rows] == [
+        assert [(row[Task2.LINK_KEY], row[Task2.SUBJECT], row[Task2.CONTACT]) for row in rows] == [
             ("012345678901", "日程調整依頼（回線）", "CON1")
         ]
 

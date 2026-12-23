@@ -19,8 +19,8 @@ import main as main_module
 import src.switch.excel_source as excel_source_module
 import src.switch.main_task as main_task_module
 import src.switch.run as run_module
+from src.result import Outcome
 from src.salesforce import Task2
-from src.switch.result_list import Outcome
 
 BEFORE_SUBJECT = "◼︎先行アポ 日程調整依頼(回線_ホーム)"
 AFTER_SUBJECT = "◼︎本アポ 日程調整依頼(回線_ホーム)"
@@ -74,7 +74,7 @@ def _task(
 ) -> dict[str, Any]:
     return {
         "Id": task_id,
-        Task2.KEY: "012345678901",
+        Task2.LINK_KEY: "012345678901",
         Task2.READY_DATE: ready_date,
         Task2.SUBJECT: subject,
         Task2.BODY: "元の本文\n2 行目",
@@ -135,7 +135,7 @@ def test_changes_subject_and_body(setup, tmp_path):
     )
     assert changed["OwnerId"] == "前の人"
     (row,) = _read_csv(tmp_path / "output")
-    assert row["結果"] == Outcome.CHANGED
+    assert row["結果"] == Outcome.SUCCEEDED
     assert row["連携キー"] == "012345678901"
     assert row["前の件名"] == BEFORE_SUBJECT
     assert row["前の本文"].splitlines() == ["元の本文", "2 行目"]
@@ -264,7 +264,7 @@ def test_rejected_task_does_not_stop_others(setup, tmp_path):
     assert main_module.main(["switch"]) == 1
 
     rows = _read_csv(tmp_path / "output")
-    assert [row["結果"] for row in rows] == [Outcome.REJECTED, Outcome.CHANGED]
+    assert [row["結果"] for row in rows] == [Outcome.REJECTED, Outcome.SUCCEEDED]
     assert rows[0]["理由"] == "変えられません"
 
 
@@ -285,7 +285,7 @@ def test_no_answer_stops_but_writes_csv(setup, tmp_path, error):
         main_module.main(["switch"])
 
     assert [row["結果"] for row in _read_csv(tmp_path / "output")] == [
-        Outcome.CHANGED,
+        Outcome.SUCCEEDED,
         Outcome.UNKNOWN,
         Outcome.NOT_SENT,
     ]

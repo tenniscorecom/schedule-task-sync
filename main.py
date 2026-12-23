@@ -18,9 +18,8 @@ import sys
 from comken import comken_logger, config, dry_run
 from comken.exceptions import ComkenError, ConfigCreatedError
 
-from src.create.decide import Outcome as CreateOutcome
 from src.create.run import run as run_create
-from src.switch.result_list import Outcome as SwitchOutcome
+from src.result import Outcome
 from src.switch.run import run as run_switch
 
 logger = logging.getLogger(__name__)
@@ -31,7 +30,7 @@ def create() -> int:
     # DRY_RUN が true の間は、この中では Salesforce に何も書き込まれない
     with dry_run(config.RUN.DRY_RUN):
         result = run_create()
-    failed = sum(row.outcome == CreateOutcome.REJECTED for row in result)
+    failed = sum(row.outcome == Outcome.REJECTED for row in result)
     return _exit_code(failed, "ほかは作りました")
 
 
@@ -40,7 +39,7 @@ def switch() -> int:
     # SWITCH_DRY_RUN が true の間は、この中では Salesforce に何も書き込まれない
     with dry_run(config.RUN.SWITCH_DRY_RUN):
         result = run_switch()
-    failed = sum(row.outcome == SwitchOutcome.REJECTED for row in result)
+    failed = sum(row.outcome == Outcome.REJECTED for row in result)
     return _exit_code(failed, "ほかは変えました")
 
 

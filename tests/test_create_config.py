@@ -10,8 +10,9 @@ from comken.runtime import dry_run, is_dry_run
 import main as main_module
 import src.create.run as run_module
 from src.create.access import LINE_WORK, Job
-from src.create.decide import Outcome, Status
+from src.create.decide import Status
 from src.create.result_list import Judgement, write_result_list
+from src.result import Outcome
 from tests.fakes import FakeAccess, FakeSalesforce, write_config
 
 
@@ -98,8 +99,8 @@ class TestExitCode:
     @pytest.mark.parametrize(
         ("outcomes", "expected"),
         [
-            ([Outcome.CREATED, Outcome.REJECTED], 1),
-            ([Outcome.CREATED, Outcome.NOT_NEEDED, Outcome.NEEDS_CHECK], 0),
+            ([Outcome.SUCCEEDED, Outcome.REJECTED], 1),
+            ([Outcome.SUCCEEDED, Outcome.NOT_NEEDED, Outcome.NEEDS_CHECK], 0),
             ([], 0),
         ],
     )

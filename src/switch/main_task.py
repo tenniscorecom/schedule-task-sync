@@ -16,7 +16,7 @@ from src.salesforce import Task2, soql_list
 
 # 取る項目。SOQL の SELECT にも、Excel から読むときに要る見出しにも、この一覧を使う
 # （足すのはここだけ。src/switch/excel_source.py も同じ一覧を見る）
-TASK_FIELDS = ["Id", Task2.KEY, Task2.READY_DATE, Task2.SUBJECT, Task2.BODY, Task2.STATUS]
+TASK_FIELDS = ["Id", Task2.LINK_KEY, Task2.READY_DATE, Task2.SUBJECT, Task2.BODY, Task2.STATUS]
 # 終わったタスクの状況。この状況のタスクは対象にしない
 DONE_STATUSES = ["完了", "取り下げ"]
 

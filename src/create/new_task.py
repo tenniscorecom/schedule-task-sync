@@ -39,15 +39,15 @@ def build_task(
     # 左が Salesforce の項目、右が入れる値。項目を増やすときは、ここに 1 行足す
     return {
         Task2.SUBJECT: subjects.new_subject(job.work_type),
-        Task2.KEY: job.link_key,
+        Task2.LINK_KEY: job.link_key,
         Task2.CONTACT: contact_id,
         Task2.BODY: _new_body(lead_days, body_extra),
         Task2.WORK_COMPANY: _look_up(masters.work_company_ids, job.work_company, "作業会社"),
-        Task2.OWNER: _look_up(masters.owner_ids, job.team, "施工班"),
+        Task2.OWNER_ID: _look_up(masters.owner_ids, job.team, "施工班"),
         Task2.STATUS: NEW_STATUS,
         Task2.PRIORITY: NEW_PRIORITY,
         Task2.APPOINT_STATUS: NEW_APPOINT_STATUS,
-        Task2.RECORD_TYPE: NEW_RECORD_TYPE_ID,
+        Task2.RECORD_TYPE_ID: NEW_RECORD_TYPE_ID,
         Task2.WORK_CONTENTS: NEW_WORK_CONTENTS_IDS[job.work_type],
     }
 

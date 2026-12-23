@@ -11,7 +11,6 @@
 
 import datetime as dt
 import logging
-from collections import Counter
 from collections.abc import Callable
 from contextlib import ExitStack
 from functools import partial
@@ -29,11 +28,12 @@ from comken.toolbox.salesforce.client import SalesforceBase
 from comken.toolbox.salesforce.sites import Solution
 
 from src.create.access import LINE_WORK, TV_WORK, Job, Masters, read_masters, to_jobs
-from src.create.decide import Outcome, Status, Subjects, decide
+from src.create.decide import Status, Subjects, decide
 from src.create.excel_source import ExcelSource
 from src.create.find_tasks import Task, find_contacts, find_tasks
 from src.create.new_task import MissingMasterError, build_task
 from src.create.result_list import Judgement, write_import_list, write_result_list
+from src.result import Outcome, report, report_on_error
 from src.salesforce import Task2
 
 logger = logging.getLogger(__name__)
@@ -43,7 +43,7 @@ logger = logging.getLogger(__name__)
 CHUNK_SIZE = 500
 # ログに件数を出す順
 OUTCOME_ORDER = [
-    Outcome.CREATED,
+    Outcome.SUCCEEDED,
     Outcome.REJECTED,
     Outcome.UNKNOWN,
     Outcome.NOT_SENT,
@@ -103,10 +103,10 @@ def run() -> list[Judgement]:
                 create_tasks(salesforce, result)
         except BaseException:
             # 途中で止まった（Ctrl+C も含む）。そこまでの結果を残してから、元のエラーで止まる
-            _report_on_error(result)
+            report_on_error(result, OUTCOME_ORDER, write_result_list, config.RESULT.OUTPUT_FOLDER)
             raise
     # ── 4. 結果をログと CSV に出す ──
-    report(result)
+    report(result, OUTCOME_ORDER, write_result_list, config.RESULT.OUTPUT_FOLDER)
     return result
 
 
@@ -219,23 +219,3 @@ def _mark(targets: list[Judgement], status: str, reason: str) -> None:
     for row in targets:
         row.status = status
         row.reason = reason
-
-
-def report(result: list[Judgement]) -> None:
-    """結果ごとの件数をログに出し、全部の案件の結果を CSV に書く。"""
-    counts = Counter(row.outcome for row in result)
-    for outcome in OUTCOME_ORDER:
-        # 人が見る必要がある結果は、1 件でもあれば警告で出す
-        needs_look = outcome in (Outcome.REJECTED, Outcome.UNKNOWN, Outcome.NEEDS_CHECK)
-        level = logging.WARNING if needs_look and counts[outcome] else logging.INFO
-        logger.log(level, "[件数] %s: %d 件", outcome, counts[outcome])
-    if path := write_result_list(result, config.RESULT.OUTPUT_FOLDER):
-        logger.info("結果の CSV を書きました（理由は CSV を見る）: %s", path)
-
-
-def _report_on_error(result: list[Judgement]) -> None:
-    """止まったときの結果を出す。ここで失敗しても、止まった元のエラーを隠さない。"""
-    try:
-        report(result)
-    except Exception:
-        logger.exception("止まった時点の結果を CSV に書けませんでした（止まった原因は次のエラー）")
