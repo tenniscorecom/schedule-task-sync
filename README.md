@@ -1,10 +1,38 @@
 # schedule-task-sync
 
-受付システムの案件（Access のパススルークエリで読む）と、Salesforce の日程調整依頼タスク
-（カスタムオブジェクト「タスク2」）を突き合わせ、タスクが無い案件にタスクを作る業務ツールです。
+Salesforce の日程調整依頼タスク（カスタムオブジェクト「タスク2」）を扱う、2 つの業務ツールです。
 
-作ったタスクに工事準備完了日が入ったら本タスクに切り替えるのは、別のツール
-[main-task-switch](https://github.com/tenniscorecom/main-task-switch) です。
+| 起動 | すること | dry-run の設定 |
+|---|---|---|
+| `タスク作成.bat` | 受付システムの案件（Access のパススルークエリで読む）とタスクを突き合わせ、タスクが無い案件に先行アポのタスクを作る | `RUN.DRY_RUN` |
+| `本アポ切替.bat` | 工事準備完了日が入った先行アポのタスクを、本アポに切り替える（件名と本文を変える） | `RUN.SWITCH_DRY_RUN` |
+
+2 つは別々に動き、片方が止まってももう片方は動きます。`config.ini` と Salesforce の API 名（`src/salesforce.py` の先頭）は共通です。
+
+```text
+タスク作成.bat     → main_create.py → src/create/   タスク作成だけで使う
+本アポ切替.bat     → main_switch.py → src/switch/   本アポ切替だけで使う
+config.ini・src/salesforce.py                       両方で使う
+```
+
+## 運用（RPA から動かす）
+
+1. `タスク作成.bat` を動かし、終わるのを待つ
+2. 終了コードを控える。**0 でなくても次へ進む**
+3. `本アポ切替.bat` を動かし、終わるのを待つ
+4. どちらかが 0 以外なら、担当者に知らせる
+
+タスク作成を先にすると、作った時点で工事準備完了日が入っているタスクも、その日のうちに本アポになります。
+
+| 終了コード | 意味 | すること |
+|---|---|---|
+| 0 | 最後まで動いた | タスク作成は、CSV の「要確認」を見る（**要確認があっても 0 で終わる**） |
+| 1 | 断られたタスクがあるか、途中で止まった | CSV の「理由」とログを見て直し、その bat だけもう一度動かす |
+
+- 初回は `config.ini` が無いので、作るだけで終了コード 1 で止まります。RPA に載せる前に、人が 1 回動かして値を書いておきます。
+- `実行.bat` は `タスク作成.bat` に名前を変えました（2026-12-23）。
+
+# タスク作成
 
 **案件** = 受付番号 1 つの、回線工事か光テレビの 1 つ分。クエリの 1 行から 1 件、光テレビも要る行は 2 件できる（「受付」だと受付番号と紛らわしいので、この README とコードでは案件と呼ぶ）。
 
@@ -20,13 +48,13 @@
 | ファイル | 中身 |
 |---|---|
 | **`config.ini.example`** | **実行のたびに変える値（dry-run か否か・接続先・案件のクエリ名）** |
-| `src/run.py` | 上の流れとログ |
-| `src/access.py` | 案件とマスタを読む |
-| `src/salesforce.py` | タスクとコンタクトを取る |
-| `src/decide.py` | 案件 1 件の判定 |
-| `src/new_task.py` | 作るタスクの中身（本文・作業会社・所有者・状況・プライオリティ・アポイントステータス・レコードタイプ・作業内容） |
-| `src/result_list.py` | 結果の CSV・Web から取り込むタスクの CSV |
-| `src/excel_source.py` | 本番の API が使えない間、タスクとコンタクトを Excel から読む |
+| `src/create/run.py` | 上の流れとログ |
+| `src/create/access.py` | 案件とマスタを読む |
+| `src/create/find_tasks.py` | タスクとコンタクトを取る |
+| `src/create/decide.py` | 案件 1 件の判定 |
+| `src/create/new_task.py` | 作るタスクの中身（本文・作業会社・所有者・状況・プライオリティ・アポイントステータス・レコードタイプ・作業内容） |
+| `src/create/result_list.py` | 結果の CSV・Web から取り込むタスクの CSV |
+| `src/create/excel_source.py` | 本番の API が使えない間、タスクとコンタクトを Excel から読む |
 
 ## 結果の CSV
 
@@ -66,8 +94,8 @@ CSV を Excel でダブルクリックして開くと、お客様ID・受付番�
 
 | 桁 | 決め方 | 直す場所 |
 |---|---|---|
-| 11 桁目 | `0` で決まり（案件のクエリで新旧区分コードが 0 のものだけを抜いているため） | `src/access.py` の `KEY_KIND_DIGIT` |
-| 12 桁目 | `1` 回線工事、`2` 光テレビ（`3` は STB。作らない） | `src/access.py` の `LINE_WORK`・`TV_WORK` |
+| 11 桁目 | `0` で決まり（案件のクエリで新旧区分コードが 0 のものだけを抜いているため） | `src/create/access.py` の `KEY_KIND_DIGIT` |
+| 12 桁目 | `1` 回線工事、`2` 光テレビ（`3` は STB。作らない） | `src/create/access.py` の `LINE_WORK`・`TV_WORK` |
 
 回線工事のタスクは必ず要る。光テレビのタスクは、クエリの「光テレビ要否」が「要」のときだけ要る（ふつうは「否」か空欄で、回線工事だけ）。
 
@@ -145,17 +173,17 @@ Salesforce には、連携キーが同じタスクと、旧連携キーでカス
 | 何日前に作られたタスクまで見るか（既定 30 日） | `config.ini` の `SALESFORCE.TASK_CREATED_DAYS` |
 | Access の場所・案件を読むクエリの名前 | `config.ini` の `ACCESS.DATABASE_PATH`・`ACCESS.RECEIPT_QUERY` |
 | 結果の CSV の出力先 | `config.ini` の `RESULT.OUTPUT_FOLDER` |
-| 件名の言葉（日程調整依頼・回線_ホーム・光TV・電話コンサル）と作る件名の形 | `config.ini` の `[SUBJECT]` |
+| 件名の言葉（日程調整依頼・回線_ホーム・光TV・電話コンサル・先行アポ・本アポ）と作る件名の形 | `config.ini` の `[SUBJECT]` |
 | 作るタスクの本文の追加文 | `config.ini` の `[NEW_TASK] BODY_EXTRA`（空でよい） |
-| 作るタスクの本文・状況・プライオリティ・アポイントステータス・レコードタイプと作業内容（回線工事・光テレビ）の ID | `src/new_task.py` の先頭（サンドボックスと本番で ID が違う） |
-| 連携キーの 11 桁目・旧連携キー（`999999999901`）・光テレビが要るときの値・列名・マスタ | `src/access.py` の先頭 |
+| 作るタスクの本文・状況・プライオリティ・アポイントステータス・レコードタイプと作業内容（回線工事・光テレビ）の ID | `src/create/new_task.py` の先頭（サンドボックスと本番で ID が違う） |
+| 連携キーの 11 桁目・旧連携キー（`999999999901`）・光テレビが要るときの値・列名・マスタ | `src/create/access.py` の先頭 |
 | Salesforce の API 名 | `src/salesforce.py` の先頭 |
-| 電話コンサルの状況 | `src/decide.py` の先頭 |
+| 電話コンサルの状況 | `src/create/decide.py` の先頭 |
 
 ほかに直すのは、次の 2 つのときです。
 
-- タスクに入れる項目を増やす: `src/new_task.py` の `build_task` に 1 行足す
-- 「この案件は対象外」という条件を足す: `src/decide.py` の `exclusion_reason`。返した文が CSV の「理由」に出る
+- タスクに入れる項目を増やす: `src/create/new_task.py` の `build_task` に 1 行足す
+- 「この案件は対象外」という条件を足す: `src/create/decide.py` の `exclusion_reason`。返した文が CSV の「理由」に出る
 
 ## API が使えない間（Excel から読み、Web から取り込む）
 
@@ -165,7 +193,7 @@ Salesforce には、連携キーが同じタスクと、旧連携キーでカス
 1. Salesforce からタスク2・コンタクトを書き出し、1 つの Excel に貼る
    - テーブル「タスク」: 見出しは `Id`・`LinkKey__c`・`Subject__c`・`Status__c`・`Contact__c`・`CustomerCode__c`・`CreatedDate`（作成日で API と同じく絞る）
    - テーブル「コンタクト」: 見出しは `Id`・`CustomerCode__c`
-   - テーブル名・見出しは `src/excel_source.py` の先頭にある。レポートの見出し（項目の表示名）で貼るなら、そこを直す
+   - テーブル名・見出しは `src/create/excel_source.py` の先頭にある。レポートの見出し（項目の表示名）で貼るなら、そこを直す
 2. `config.ini` の `READ_FROM_EXCEL = true`、`EXCEL_PATH` にその Excel を書いて実行する
    - Salesforce には繋がない。判定はいつもと同じで、作る案件は結果の CSV で「未送信」になる
    - `LinkKey__c`・カスタマーコードの列は、書式を「文字列」にして貼る（数値だと先頭の 0 が消えるので止まる）
@@ -179,7 +207,7 @@ Salesforce には、連携キーが同じタスクと、旧連携キーでカス
 ## 実行
 
 ```powershell
-実行.bat
+タスク作成.bat
 ```
 
 **既定は dry-run です。** Salesforce にタスクを作らず、結果ごとの件数をログ（画面と `logs` フォルダ）に、案件ごとの結果を CSV に出すだけです。
@@ -203,16 +231,103 @@ CSV の結果「未送信」の案件を確かめてから、`config.ini` の `R
   アポを受け付けないため、日程調整依頼を作っても先方は電話を待つことになります。
   電話コンサルが完了・取り下げなどの状況なら、いつもどおり作ります。
 
-## 検証
+## 案件の読み先を ODBC に変えるとき
+
+案件の行を整える `to_jobs` は読み先を知らないので、`src/create/run.py` の
+`to_jobs(access.read_table(config.ACCESS.RECEIPT_QUERY), masters)` で表を取るところだけを ODBC（pyodbc）の読み込みに
+差し替える。マスタは Access のまま読む。Salesforce は API だけを使う。
+
+# 本アポ切替
+
+## 流れ
+
+0. 止まる原因を先に確かめる（出力先が作れるか、Salesforce へのログイン）
+1. Salesforce から、次の全部に当てはまるタスクを取る
+   - 工事準備完了日が入っている（先の日付でも対象）
+   - 件名に「日程調整依頼」と「先行アポ」がある（切り替えると「本アポ」になるので、次の実行では対象から外れる）
+   - 件名に「回線_ホーム」か「光TV」のどちらかがある（ほかの工事のタスクは触らない）
+   - 状況が「完了」「取り下げ」ではない（終わったタスクは触らない）
+2. 件名・本文を 1 件ずつ書き換える
+3. 結果ごとの件数をログに出し、対象の全部のタスクの結果を CSV（`OUTPUT_FOLDER` の
+   `本タスク切替結果_日時.csv`。dry-run のときは `本タスク切替結果_日時_dry-run.csv`）に書く
+
+| 項目 | 変えた後（文面は今は仮） |
+|---|---|
+| 件名 | 「先行アポ」を「本アポ」に置き換える。ほかはそのまま（例: ◼︎先行アポ 日程調整依頼(回線_ホーム) → ◼︎本アポ 日程調整依頼(回線_ホーム)） |
+| 本文 | 今の本文の後ろに「工事の準備が完了しました（工事準備完了日: 2026/12/05）。工事日の調整をお願いします。」を追記する |
+| 所有者 | 変えない（元の人のまま） |
+
+| ファイル | 中身 |
+|---|---|
+| **`src/switch/main_task.py`** | **対象のタスクを取る SOQL と、変えた後の中身（本文）** |
+| `src/switch/run.py` | 上の流れとログ |
+| `src/switch/result_list.py` | 結果の CSV・Web から取り込む CSV |
+| `src/switch/excel_source.py` | 本番の API が使えない間、対象のタスクを Excel から読む |
+
+## 結果の CSV（本アポ切替）
+
+対象のタスク 1 件につき 1 行です。**dry-run でも、途中で止まっても書きます**（対象が 0 件なら書きません）。
+変える前の件名・本文も残すので、間違えて変えたときは、これを見て元へ戻せます。CSV は捨てないでください。
+
+| 結果 | 意味 | すること |
+|---|---|---|
+| 成功済み | 切り替えた | なし |
+| 失敗 | Salesforce に断られた（変わっていない）。残りのタスクは続ける | 理由を見て直し、もう一度動かす |
+| 結果不明 | 送ったが返事が来ず、そこで止まった。変わっていることがある | もう一度動かす。変わっていれば対象から外れる |
+| 未送信 | まだ送っていない（dry-run か、前のタスクで止まった） | dry-run なら中身を確かめる。止まったならもう一度動かす |
+
+## 直すところ（本アポ切替）
+
+| 直したいもの | 置き場所 |
+|---|---|
+| 件名の言葉（先行アポ・本アポ） | `config.ini` の `[SUBJECT]` の `BEFORE`・`AFTER` |
+| 対象のタスクを取る SOQL | `src/switch/main_task.py` の `find_ready_tasks` |
+| 終わったとみなす状況（完了・取り下げ） | `src/switch/main_task.py` の `DONE_STATUSES` |
+| 変えた後の本文 | `src/switch/main_task.py` の `NEW_BODY`（改行も見たまま入る。`{今の本文}` の後ろに追記する。消すと置き換えになる） |
+| 変える項目 | `src/switch/main_task.py` の `build_changes` に 1 行足す（例: `TASK_STATUS: "未着手",`）。前の値も CSV に残すには SOQL の `SELECT` にも足す |
+
+- 作る件名（`NEW`）に `BEFORE` の言葉を入れておきます。件名に無いタスクは切り替わりません。
+- `AFTER` に `BEFORE` と同じ言葉を入れません（例: 先行アポ → 先行アポ済）。何度も切り替わり、本文に同じ文が増えます。
+- Excel から読んでいる間は、`SELECT` と `AND` に足したものを `src/switch/excel_source.py` にも足します。
+
+### 工事準備完了日の API 名
+
+工事準備完了日は、タスク2 ではなく、紐付いた取引先責任者（API 名は `Contact`）の項目です。
+次を動かすと、取引先責任者の項目と、タスク2 から取引先責任者への参照の名前が出ます。
+
+```python
+from comken.toolbox.salesforce.sites import Solution
+
+with Solution(sandbox=True) as salesforce:
+    for field in salesforce.describe_object("Contact")["fields"]:
+        if "準備" in field["label"]:
+            print(field["label"], field["name"], field["type"])
+    for field in salesforce.describe_object("Task2__c")["fields"]:
+        if "Contact" in field["referenceTo"]:
+            print(field["label"], field["relationshipName"])
+```
+
+`src/salesforce.py` の `TASK_READY_DATE` に「参照の名前.項目の名前」（例: `Contact__r.ReadyDate__c`）と書きます。
+型が `date` でなければ、今のままでは動きません。
+API が使えなければ、「設定」→「オブジェクトマネージャー」→「取引先責任者」→「項目とリレーション」で探せます。
+
+## API が使えない間（本アポ切替）
+
+タスク作成と同じ `READ_FROM_EXCEL`・`EXCEL_PATH` で、同じ Excel のテーブル「タスク」を読みます。
+
+1. テーブル「タスク」に、タスク作成で使う見出しのほか、`Contact__r.ReadyDate__c`（工事準備完了日）と `Body__c`（本文）も入れる
+2. `本アポ切替.bat` を動かす。Salesforce には繋がず、`取り込む本タスク_日時.csv` を書く（dry-run でも書く）
+3. その CSV を「データインポートウィザード」でタスク2 に取り込む。**「既存レコードを更新」を選び、`Id` で突き合わせる**（新規で取り込むとタスクが増える）
+
+## 初めて本番で動かす前に（本アポ切替）
+
+完了・取り下げになっていなければ、工事準備完了日が入っている古いタスクも対象になります。
+先に dry-run の CSV で件数と中身を確かめてください。古いものを外すときは、SOQL に工事準備完了日の条件を足します。
+
+# 検証
 
 ```powershell
 python -m ruff check .
 python -m ruff format --check .
 python -m pytest tests
 ```
-
-## 案件の読み先を ODBC に変えるとき
-
-案件の行を整える `to_jobs` は読み先を知らないので、`src/run.py` の
-`to_jobs(access.read_table(config.ACCESS.RECEIPT_QUERY), masters)` で表を取るところだけを ODBC（pyodbc）の読み込みに
-差し替える。マスタは Access のまま読む。Salesforce は API だけを使う。

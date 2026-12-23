@@ -8,7 +8,7 @@ from comken.core.table import Table
 from comken.exceptions import ComkenError, TableColumnNotFoundError, TableDuplicateKeyError
 from comken.toolbox.access import AccessDatabase
 
-from src.access import (
+from src.create.access import (
     ENABLED_MASTER,
     LEAD_DAYS_MASTER,
     TEAM_MASTER,

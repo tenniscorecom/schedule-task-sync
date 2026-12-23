@@ -6,7 +6,8 @@ from typing import cast
 from comken.core.dates import today
 from comken.toolbox.salesforce.client import SalesforceBase
 
-from src.salesforce import TASK_OBJECT, TASK_STATUS, find_tasks
+from src.create.find_tasks import find_tasks
+from src.salesforce import TASK_OBJECT, TASK_STATUS
 from tests.fakes import FakeSalesforce, task
 
 

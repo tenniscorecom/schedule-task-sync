@@ -1,7 +1,7 @@
-"""schedule-task-sync のエントリポイント。
+"""本アポ切替のエントリポイント（タスク作成は main_create.py）。
 
-既定は dry-run（Salesforce にタスクを作らず、判定をログと結果の CSV に出すだけ）。
-CSV の結果「未送信」の案件を確かめてから、``config.ini`` の ``DRY_RUN`` を false にする。
+既定は dry-run（Salesforce のタスクを変えず、対象をログと結果の CSV に出すだけ）。
+CSV の結果「未送信」のタスクを確かめてから、``config.ini`` の ``SWITCH_DRY_RUN`` を false にする。
 
 Salesforce に断られたタスク（結果「失敗」）が 1 件でもあれば、最後まで動かしたうえで
 終了コード 1 で終わる（RPA から呼んだときに、成功と見分けられるように）。
@@ -13,20 +13,20 @@ import sys
 from comken import comken_logger, config, dry_run
 from comken.exceptions import ComkenError, ConfigCreatedError
 
-from src.decide import Outcome
-from src.run import run
+from src.switch.result_list import Outcome
+from src.switch.run import run
 
 logger = logging.getLogger(__name__)
 
 
 def main() -> int:
     """終了コードを返す。断られたタスクがあれば 1、無ければ 0。"""
-    # DRY_RUN が true の間は、この中では Salesforce に何も書き込まれない
-    with dry_run(config.RUN.DRY_RUN):
+    # SWITCH_DRY_RUN が true の間は、この中では Salesforce に何も書き込まれない
+    with dry_run(config.RUN.SWITCH_DRY_RUN):
         result = run()
     if failed := sum(row.outcome == Outcome.REJECTED for row in result):
         logger.error(
-            "Salesforce に断られたタスクが %d 件あります（ほかは作りました）。"
+            "Salesforce に断られたタスクが %d 件あります（ほかは変えました）。"
             "結果の CSV の「理由」を見て直し、もう一度実行してください",
             failed,
         )

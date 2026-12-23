@@ -15,7 +15,8 @@ from comken.core.text import normalize
 from comken.exceptions import ComkenError
 from comken.toolbox.excel import Excel
 
-from src.access import OLD_KEY
+from src.create.access import OLD_KEY
+from src.create.find_tasks import Task
 from src.salesforce import (
     CUSTOMER_CODE,
     TASK_CONTACT,
@@ -23,11 +24,10 @@ from src.salesforce import (
     TASK_KEY,
     TASK_STATUS,
     TASK_SUBJECT,
-    Task,
+    TASK_TABLE,
 )
 
 # ブックの中のテーブル名（Excel の「テーブル デザイン」で付ける名前）
-TASK_TABLE = "タスク"
 CONTACT_TABLE = "コンタクト"
 # テーブルに要る見出し。カスタマーコードの見出しは、タスク・コンタクトとも同じ（CUSTOMER_CODE）
 TASK_COLUMNS = [
@@ -78,7 +78,7 @@ class ExcelSource:
     def find_tasks(self, link_keys: Iterable[str], customer_ids: list[str]) -> list[Task]:
         """連携キーが同じタスクと、旧連携キーでカスタマーコードがお客様ID のタスク。
 
-        しぼり方は src/salesforce.py の find_tasks と同じ。
+        しぼり方は src/create/find_tasks.py の find_tasks と同じ。
         """
         found: dict[str, Task] = {}
         for key in link_keys:

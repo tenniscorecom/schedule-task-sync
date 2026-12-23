@@ -7,11 +7,11 @@ from comken.core.config import Config
 from comken.core.table import Table
 from comken.runtime import dry_run, is_dry_run
 
-import main as main_module
-import src.run as run_module
-from src.access import LINE_WORK, Job
-from src.decide import Outcome, Status
-from src.result_list import Judgement, write_result_list
+import main_create as main_module
+import src.create.run as run_module
+from src.create.access import LINE_WORK, Job
+from src.create.decide import Outcome, Status
+from src.create.result_list import Judgement, write_result_list
 from tests.fakes import FakeAccess, FakeSalesforce, write_config
 
 

@@ -28,17 +28,18 @@ from comken.toolbox.access import AccessDatabase
 from comken.toolbox.salesforce.client import SalesforceBase
 from comken.toolbox.salesforce.sites import Solution
 
-from src.access import LINE_WORK, TV_WORK, Job, Masters, read_masters, to_jobs
-from src.decide import Outcome, Status, Subjects, decide
-from src.excel_source import ExcelSource
-from src.new_task import MissingMasterError, build_task
-from src.result_list import Judgement, write_import_list, write_result_list
-from src.salesforce import TASK_OBJECT, Task, find_contacts, find_tasks
+from src.create.access import LINE_WORK, TV_WORK, Job, Masters, read_masters, to_jobs
+from src.create.decide import Outcome, Status, Subjects, decide
+from src.create.excel_source import ExcelSource
+from src.create.find_tasks import Task, find_contacts, find_tasks
+from src.create.new_task import MissingMasterError, build_task
+from src.create.result_list import Judgement, write_import_list, write_result_list
+from src.salesforce import TASK_OBJECT
 
 logger = logging.getLogger(__name__)
 
 # 1 回に Salesforce へ聞く案件の数。1 つの受付番号が 2 件になることがある。
-# SOQL は URL に載るので、長すぎる SOQL は src/salesforce.py で何回かに分けて聞く
+# SOQL は URL に載るので、長すぎる SOQL は src/create/find_tasks.py で何回かに分けて聞く
 CHUNK_SIZE = 500
 # ログに件数を出す順
 OUTCOME_ORDER = [

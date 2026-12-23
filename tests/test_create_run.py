@@ -16,14 +16,14 @@ from comken.core.table import Table
 from comken.exceptions import ComkenError, SalesforceError, SalesforceInsertStoppedError
 from comken.toolbox.csv import CSV
 
-import src.decide as decide_module
-import src.new_task as new_task_module
-import src.run as run_module
-import src.salesforce as salesforce_module
-from src.access import COL_TV_NEED, LEAD_DAYS_MASTER, OLD_KEY, OWNER_MASTER
-from src.decide import OUTCOMES, Outcome, Status
-from src.result_list import Judgement
-from src.run import run
+import src.create.decide as decide_module
+import src.create.find_tasks as salesforce_module
+import src.create.new_task as new_task_module
+import src.create.run as run_module
+from src.create.access import COL_TV_NEED, LEAD_DAYS_MASTER, OLD_KEY, OWNER_MASTER
+from src.create.decide import OUTCOMES, Outcome, Status
+from src.create.result_list import Judgement
+from src.create.run import run
 from src.salesforce import (
     CUSTOMER_CODE,
     TASK_APPOINT_STATUS,
@@ -689,14 +689,14 @@ class TestQueries:
 
 def test_api_names_are_written_only_in_salesforce() -> None:
     """API 名を直すのは src/salesforce.py の先頭だけでよい（ほかのファイルに書いていない）。"""
-    src = Path(run_module.__file__).parent
+    src = Path(run_module.__file__).parent.parent
     names = set(
         re.findall(
             r'"(\w+__c|OwnerId|RecordTypeId)"', (src / "salesforce.py").read_text(encoding="utf-8")
         )
     )
     assert names
-    for path in src.glob("*.py"):
+    for path in src.rglob("*.py"):
         if path.name != "salesforce.py":
             text = path.read_text(encoding="utf-8")
             assert not [name for name in names if name in text], path.name

@@ -6,8 +6,8 @@
 import re
 from typing import NamedTuple
 
-from src.access import OLD_KEY, Job, Masters
-from src.salesforce import Task
+from src.create.access import OLD_KEY, Job, Masters
+from src.create.find_tasks import Task
 
 # 電話コンサルのタスクがこの状況なら、日程調整依頼のタスクは作らない
 CONSULT_ACTIVE_STATUSES = frozenset({"対応中", "未着手"})
