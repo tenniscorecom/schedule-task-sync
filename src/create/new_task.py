@@ -11,19 +11,7 @@ from comken.core.dates import today
 
 from src.create.access import LINE_WORK, TV_WORK, Job, Masters
 from src.create.decide import Subjects
-from src.salesforce import (
-    TASK_APPOINT_STATUS,
-    TASK_BODY,
-    TASK_CONTACT,
-    TASK_KEY,
-    TASK_OWNER,
-    TASK_PRIORITY,
-    TASK_RECORD_TYPE,
-    TASK_STATUS,
-    TASK_SUBJECT,
-    TASK_WORK_COMPANY,
-    TASK_WORK_CONTENTS,
-)
+from src.salesforce import Task2
 
 # 本文。{date} には「実行した日 + 工事委託会社ごとの日数」の日付が yyyy/mm/dd で入る。
 # {extra} には config.ini の [NEW_TASK] BODY_EXTRA が入る（空なら何も付かない）
@@ -50,17 +38,17 @@ def build_task(
     lead_days = _look_up(masters.lead_days, job.contractor, "工事委託会社")
     # 左が Salesforce の項目、右が入れる値。項目を増やすときは、ここに 1 行足す
     return {
-        TASK_SUBJECT: subjects.new_subject(job.work_type),
-        TASK_KEY: job.link_key,
-        TASK_CONTACT: contact_id,
-        TASK_BODY: _new_body(lead_days, body_extra),
-        TASK_WORK_COMPANY: _look_up(masters.work_company_ids, job.work_company, "作業会社"),
-        TASK_OWNER: _look_up(masters.owner_ids, job.team, "施工班"),
-        TASK_STATUS: NEW_STATUS,
-        TASK_PRIORITY: NEW_PRIORITY,
-        TASK_APPOINT_STATUS: NEW_APPOINT_STATUS,
-        TASK_RECORD_TYPE: NEW_RECORD_TYPE_ID,
-        TASK_WORK_CONTENTS: NEW_WORK_CONTENTS_IDS[job.work_type],
+        Task2.SUBJECT: subjects.new_subject(job.work_type),
+        Task2.KEY: job.link_key,
+        Task2.CONTACT: contact_id,
+        Task2.BODY: _new_body(lead_days, body_extra),
+        Task2.WORK_COMPANY: _look_up(masters.work_company_ids, job.work_company, "作業会社"),
+        Task2.OWNER: _look_up(masters.owner_ids, job.team, "施工班"),
+        Task2.STATUS: NEW_STATUS,
+        Task2.PRIORITY: NEW_PRIORITY,
+        Task2.APPOINT_STATUS: NEW_APPOINT_STATUS,
+        Task2.RECORD_TYPE: NEW_RECORD_TYPE_ID,
+        Task2.WORK_CONTENTS: NEW_WORK_CONTENTS_IDS[job.work_type],
     }
 
 

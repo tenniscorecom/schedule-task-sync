@@ -15,18 +15,11 @@ from comken.runtime import is_dry_run
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.table import Table
 
-import main_switch as main_module
+import main as main_module
 import src.switch.excel_source as excel_source_module
 import src.switch.main_task as main_task_module
 import src.switch.run as run_module
-from src.salesforce import (
-    TASK_BODY,
-    TASK_KEY,
-    TASK_OBJECT,
-    TASK_READY_DATE,
-    TASK_STATUS,
-    TASK_SUBJECT,
-)
+from src.salesforce import Task2
 from src.switch.result_list import Outcome
 
 BEFORE_SUBJECT = "◼︎先行アポ 日程調整依頼(回線_ホーム)"
@@ -49,20 +42,20 @@ class FakeSalesforce:
         return None
 
     def query_rows(self, soql: str) -> Iterator[dict[str, Any]]:
-        assert f"FROM {TASK_OBJECT}\n" in soql
+        assert f"FROM {Task2.OBJECT}\n" in soql
         select = soql.split("FROM")[0]
-        required = re.findall(rf"AND {TASK_SUBJECT} LIKE '%(.+?)%'", soql)
+        required = re.findall(rf"AND {Task2.SUBJECT} LIKE '%(.+?)%'", soql)
         for task in self.tasks:
-            if f"{TASK_READY_DATE} != null" in soql and not task[TASK_READY_DATE]:
+            if f"{Task2.READY_DATE} != null" in soql and not task[Task2.READY_DATE]:
                 continue
-            subject = task[TASK_SUBJECT]
+            subject = task[Task2.SUBJECT]
             if not all(word in subject for word in required):
                 continue
-            either = re.findall(rf"[(R] ?{TASK_SUBJECT} LIKE '%(.+?)%'", soql)
+            either = re.findall(rf"[(R] ?{Task2.SUBJECT} LIKE '%(.+?)%'", soql)
             if either and not any(word in subject for word in either):
                 continue
-            done = re.search(rf"AND {TASK_STATUS} NOT IN \((.+?)\)", soql)
-            if done and f"'{task[TASK_STATUS]}'" in done[1].split(", "):
+            done = re.search(rf"AND {Task2.STATUS} NOT IN \((.+?)\)", soql)
+            if done and f"'{task[Task2.STATUS]}'" in done[1].split(", "):
                 continue
             # SELECT に書いていない項目は返らない（書き忘れをテストで見つけるため）
             yield {field: value for field, value in task.items() if field in select}
@@ -70,7 +63,7 @@ class FakeSalesforce:
     def update(self, object_name: str, record_id: str, data: dict[str, Any]) -> None:
         # dry-run 中に呼ばれたら、変えずに確かめるという約束が破れている
         assert not is_dry_run()
-        assert object_name == TASK_OBJECT
+        assert object_name == Task2.OBJECT
         if record_id in self.errors:
             raise self.errors[record_id]
         next(task for task in self.tasks if task["Id"] == record_id).update(data)
@@ -81,11 +74,11 @@ def _task(
 ) -> dict[str, Any]:
     return {
         "Id": task_id,
-        TASK_KEY: "012345678901",
-        TASK_READY_DATE: ready_date,
-        TASK_SUBJECT: subject,
-        TASK_BODY: "元の本文\n2 行目",
-        TASK_STATUS: "未着手",
+        Task2.KEY: "012345678901",
+        Task2.READY_DATE: ready_date,
+        Task2.SUBJECT: subject,
+        Task2.BODY: "元の本文\n2 行目",
+        Task2.STATUS: "未着手",
         "OwnerId": "前の人",
     }
 
@@ -131,12 +124,12 @@ def test_changes_subject_and_body(setup, tmp_path):
     """件名・本文を変え、変える前の中身を CSV に残す。所有者は元の人のまま。"""
     salesforce = setup(_task("T1"))
 
-    assert main_module.main() == 0
+    assert main_module.main(["switch"]) == 0
 
     (changed,) = salesforce.tasks
-    assert changed[TASK_SUBJECT] == AFTER_SUBJECT
+    assert changed[Task2.SUBJECT] == AFTER_SUBJECT
     # 本文は、今の本文を残して後ろに追記する
-    assert changed[TASK_BODY] == (
+    assert changed[Task2.BODY] == (
         "元の本文\n2 行目\n"
         "工事の準備が完了しました（工事準備完了日: 2026/12/05）。\n工事日の調整をお願いします。"
     )
@@ -146,16 +139,16 @@ def test_changes_subject_and_body(setup, tmp_path):
     assert row["連携キー"] == "012345678901"
     assert row["前の件名"] == BEFORE_SUBJECT
     assert row["前の本文"].splitlines() == ["元の本文", "2 行目"]
-    assert row["後の件名"] == changed[TASK_SUBJECT]
+    assert row["後の件名"] == changed[Task2.SUBJECT]
 
 
 def test_ignores_other_tasks(setup, tmp_path):
     """工事準備完了日が空のタスクと、日程調整依頼ではないタスクは触らない。"""
     salesforce = setup(_task("T1", ready_date=""), _task("T2", subject="請求の確認"))
 
-    assert main_module.main() == 0
+    assert main_module.main(["switch"]) == 0
 
-    assert [task[TASK_BODY] for task in salesforce.tasks] == ["元の本文\n2 行目"] * 2
+    assert [task[Task2.BODY] for task in salesforce.tasks] == ["元の本文\n2 行目"] * 2
     assert not list((tmp_path / "output").iterdir())
 
 
@@ -163,12 +156,12 @@ def test_done_task_is_ignored(setup):
     """完了・取り下げのタスクは触らない。それ以外の状況と、状況が空のタスクは変える。"""
     statuses = ["完了", "取り下げ", "対応中", ""]
     salesforce = setup(
-        *(_task(f"T{i}") | {TASK_STATUS: status} for i, status in enumerate(statuses))
+        *(_task(f"T{i}") | {Task2.STATUS: status} for i, status in enumerate(statuses))
     )
 
-    main_module.main()
+    main_module.main(["switch"])
 
-    assert [task[TASK_SUBJECT] for task in salesforce.tasks] == [
+    assert [task[Task2.SUBJECT] for task in salesforce.tasks] == [
         BEFORE_SUBJECT,
         BEFORE_SUBJECT,
         AFTER_SUBJECT,
@@ -193,9 +186,9 @@ def test_only_subject_with_before_word_is_changed(setup):
         _task("T4", subject="◼︎先行アポ 日程調整依頼(STB)"),
     )
 
-    main_module.main()
+    main_module.main(["switch"])
 
-    assert [task[TASK_SUBJECT] for task in salesforce.tasks] == [
+    assert [task[Task2.SUBJECT] for task in salesforce.tasks] == [
         "◼︎本アポ 日程調整依頼(光TV)",
         "日程調整依頼(光TV)",
         "◼︎先行アポ 請求の確認(光TV)",
@@ -214,17 +207,17 @@ def test_subject_words_come_from_config(setup):
         },
     )
 
-    main_module.main()
+    main_module.main(["switch"])
 
-    assert salesforce.tasks[0][TASK_SUBJECT] == "【確定】アポ依頼 電話"
+    assert salesforce.tasks[0][Task2.SUBJECT] == "【確定】アポ依頼 電話"
 
 
 def test_empty_body_has_no_blank_line(setup):
-    salesforce = setup(_task("T1") | {TASK_BODY: ""})
+    salesforce = setup(_task("T1") | {Task2.BODY: ""})
 
-    main_module.main()
+    main_module.main(["switch"])
 
-    assert salesforce.tasks[0][TASK_BODY].startswith("工事の準備")
+    assert salesforce.tasks[0][Task2.BODY].startswith("工事の準備")
 
 
 def test_added_field_appears_in_csv(setup, tmp_path, monkeypatch):
@@ -235,7 +228,7 @@ def test_added_field_appears_in_csv(setup, tmp_path, monkeypatch):
         run_module, "build_changes", lambda task: {**original(task), "Priority__c": "至急"}
     )
 
-    main_module.main()
+    main_module.main(["switch"])
 
     assert salesforce.tasks[0]["Priority__c"] == "至急"
     (row,) = _read_csv(tmp_path / "output")
@@ -247,7 +240,7 @@ def test_dry_run_only_writes_csv(setup, tmp_path):
     """dry-run ではタスクを変えず、ファイル名で dry-run と分かる CSV だけを書く。"""
     salesforce = setup(_task("T1"), replace={"SWITCH_DRY_RUN = true": "SWITCH_DRY_RUN = true"})
 
-    assert main_module.main() == 0
+    assert main_module.main(["switch"]) == 0
 
     assert salesforce.tasks == [_task("T1")]
     assert _read_csv(tmp_path / "output")[0]["結果"] == Outcome.NOT_SENT
@@ -258,7 +251,7 @@ def test_dry_run_only_writes_csv(setup, tmp_path):
 def test_sandbox_comes_from_config(setup, value):
     salesforce = setup(replace={"SANDBOX = true": f"SANDBOX = {value}"})
 
-    main_module.main()
+    main_module.main(["switch"])
 
     assert salesforce.sandbox is (value == "true")
 
@@ -268,7 +261,7 @@ def test_rejected_task_does_not_stop_others(setup, tmp_path):
     salesforce = setup(_task("T1"), _task("T2"))
     salesforce.errors = {"T1": SalesforceRequestError("PATCH", "/x", 400, "変えられません")}
 
-    assert main_module.main() == 1
+    assert main_module.main(["switch"]) == 1
 
     rows = _read_csv(tmp_path / "output")
     assert [row["結果"] for row in rows] == [Outcome.REJECTED, Outcome.CHANGED]
@@ -289,7 +282,7 @@ def test_no_answer_stops_but_writes_csv(setup, tmp_path, error):
     salesforce.errors = {"T2": error}
 
     with pytest.raises(type(error)):
-        main_module.main()
+        main_module.main(["switch"])
 
     assert [row["結果"] for row in _read_csv(tmp_path / "output")] == [
         Outcome.CHANGED,
@@ -309,7 +302,7 @@ def test_csv_failure_does_not_hide_first_error(setup, monkeypatch):
     monkeypatch.setattr(run_module, "write_result_list", fail)
 
     with pytest.raises(SalesforceError, match="切れました"):
-        main_module.main()
+        main_module.main(["switch"])
 
 
 class TestReadFromExcel:
@@ -328,7 +321,7 @@ class TestReadFromExcel:
 
     def test_writes_import_csv_without_salesforce(self, setup, tmp_path):
         """対象の条件は API のときと同じ。日付は、日付のセルでも文字でも読む。"""
-        date_cell = _task("T2") | {TASK_READY_DATE: dt.date(2026, 12, 6)}
+        date_cell = _task("T2") | {Task2.READY_DATE: dt.date(2026, 12, 6)}
         salesforce = self._setup_excel(
             setup,
             tmp_path,
@@ -338,17 +331,17 @@ class TestReadFromExcel:
             _task("T4", subject="請求の確認"),
             _task("T5", subject=AFTER_SUBJECT),
             _task("T7", subject="◼︎先行アポ 日程調整依頼(STB)"),
-            _task("T6") | {TASK_STATUS: "完了"},
+            _task("T6") | {Task2.STATUS: "完了"},
         )
 
-        assert main_module.main() == 0
+        assert main_module.main(["switch"]) == 0
 
         assert salesforce.sandbox is None  # Salesforce には繋がない
         rows = _read_csv(tmp_path / "output", "取り込む本タスク")
         assert [row["Id"] for row in rows] == ["T1", "T2"]
-        assert rows[0][TASK_SUBJECT] == AFTER_SUBJECT
-        assert set(rows[0]) == {"Id", TASK_SUBJECT, TASK_BODY}
-        assert ["2026/12/05" in rows[0][TASK_BODY], "2026/12/06" in rows[1][TASK_BODY]] == [
+        assert rows[0][Task2.SUBJECT] == AFTER_SUBJECT
+        assert set(rows[0]) == {"Id", Task2.SUBJECT, Task2.BODY}
+        assert ["2026/12/05" in rows[0][Task2.BODY], "2026/12/06" in rows[1][Task2.BODY]] == [
             True
         ] * 2
         result = _read_csv(tmp_path / "output")
@@ -357,17 +350,17 @@ class TestReadFromExcel:
 
     def test_missing_column_stops(self, setup, tmp_path):
         task = _task("T1")
-        del task[TASK_BODY]
+        del task[Task2.BODY]
         self._setup_excel(setup, tmp_path, task)
 
-        with pytest.raises(ComkenError, match=f"見出しがありません: {TASK_BODY}"):
-            main_module.main()
+        with pytest.raises(ComkenError, match=f"見出しがありません: {Task2.BODY}"):
+            main_module.main(["switch"])
 
     def test_bad_date_stops(self, setup, tmp_path):
         self._setup_excel(setup, tmp_path, _task("T1", ready_date="未定"))
 
         with pytest.raises(ComkenError, match="2 行目"):
-            main_module.main()
+            main_module.main(["switch"])
 
 
 @pytest.mark.parametrize("work", ["LINE", "TV"])
@@ -378,6 +371,6 @@ def test_subject_made_by_task_creation_is_switched(setup, work):
     subject = words.NEW.format(日程調整=words.SCHEDULE, 工事=getattr(words, work))
     salesforce = setup(_task("T1", subject=subject))
 
-    main_module.main()
+    main_module.main(["switch"])
 
-    assert salesforce.tasks[0][TASK_SUBJECT] == subject.replace("先行アポ", "本アポ") != subject
+    assert salesforce.tasks[0][Task2.SUBJECT] == subject.replace("先行アポ", "本アポ") != subject

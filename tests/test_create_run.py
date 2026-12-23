@@ -24,21 +24,7 @@ from src.create.access import COL_TV_NEED, LEAD_DAYS_MASTER, OLD_KEY, OWNER_MAST
 from src.create.decide import OUTCOMES, Outcome, Status
 from src.create.result_list import Judgement
 from src.create.run import run
-from src.salesforce import (
-    CUSTOMER_CODE,
-    TASK_APPOINT_STATUS,
-    TASK_BODY,
-    TASK_CONTACT,
-    TASK_KEY,
-    TASK_OBJECT,
-    TASK_OWNER,
-    TASK_PRIORITY,
-    TASK_RECORD_TYPE,
-    TASK_STATUS,
-    TASK_SUBJECT,
-    TASK_WORK_COMPANY,
-    TASK_WORK_CONTENTS,
-)
+from src.salesforce import Contact, Task2
 from tests.fakes import (
     RECEIPT_QUERY,
     FakeAccess,
@@ -112,8 +98,8 @@ class TestMatchByLinkKey:
         result = setup([job("0123456789", "C1")], salesforce)
 
         assert _status(result, "0123456789") == Status.CREATED
-        task_soqls = [soql for soql in salesforce.soqls if f"FROM {TASK_OBJECT}" in soql]
-        assert all(f"{TASK_SUBJECT} LIKE" not in soql for soql in task_soqls)
+        task_soqls = [soql for soql in salesforce.soqls if f"FROM {Task2.OBJECT}" in soql]
+        assert all(f"{Task2.SUBJECT} LIKE" not in soql for soql in task_soqls)
 
     def test_link_key_task_without_contact_is_not_created(self, setup) -> None:
         """新しく作ると同じ案件のタスクが 2 つになるので、作らずに人に直してもらう。"""
@@ -151,7 +137,7 @@ class TestLineAndTv:
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
         setup([job("0123456789", "C1", 光テレビ要否="要")], salesforce)
 
-        link_keys = [record[TASK_KEY] for _, record in salesforce.inserted]
+        link_keys = [record[Task2.KEY] for _, record in salesforce.inserted]
         assert link_keys == ["012345678901", "012345678902"]
 
     def test_same_customer_id_is_asked_only_once(self, setup, monkeypatch) -> None:
@@ -206,7 +192,7 @@ class TestLineAndTv:
         rows = [job("0123456789", "C1", 光テレビ要否="要")]
         setup(rows, salesforce)
         salesforce.tasks = [
-            task(f"T{n}", record[TASK_KEY], "C1")
+            task(f"T{n}", record[Task2.KEY], "C1")
             for n, (_, record) in enumerate(salesforce.inserted)
         ]
 
@@ -381,19 +367,19 @@ class TestCreateTask:
 
         assert salesforce.inserted == [
             (
-                TASK_OBJECT,
+                Task2.OBJECT,
                 {
-                    TASK_SUBJECT: "日程調整依頼（回線）",
-                    TASK_KEY: "012345678901",
-                    TASK_CONTACT: "CON1",
-                    TASK_BODY: "アポを2027/01/16以降でお願いします。",
-                    TASK_WORK_COMPANY: "WC1",
-                    TASK_OWNER: "USER1",
-                    TASK_STATUS: "未着手",
-                    TASK_PRIORITY: "至急",
-                    TASK_APPOINT_STATUS: "アポ未",
-                    TASK_RECORD_TYPE: "RT1",
-                    TASK_WORK_CONTENTS: "作業内容1",
+                    Task2.SUBJECT: "日程調整依頼（回線）",
+                    Task2.KEY: "012345678901",
+                    Task2.CONTACT: "CON1",
+                    Task2.BODY: "アポを2027/01/16以降でお願いします。",
+                    Task2.WORK_COMPANY: "WC1",
+                    Task2.OWNER: "USER1",
+                    Task2.STATUS: "未着手",
+                    Task2.PRIORITY: "至急",
+                    Task2.APPOINT_STATUS: "アポ未",
+                    Task2.RECORD_TYPE: "RT1",
+                    Task2.WORK_CONTENTS: "作業内容1",
                 },
             )
         ]
@@ -409,7 +395,7 @@ class TestCreateTask:
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
         setup([job("0123456789", "C1")], salesforce)
 
-        assert salesforce.inserted[0][1][TASK_BODY] == (
+        assert salesforce.inserted[0][1][Task2.BODY] == (
             "アポを2027/01/16以降でお願いします。5日開けて下さい。"
         )
 
@@ -418,7 +404,7 @@ class TestCreateTask:
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
         setup([job("0123456789", "C1", 光テレビ要否="要")], salesforce)
 
-        assert [record[TASK_WORK_CONTENTS] for _, record in salesforce.inserted] == [
+        assert [record[Task2.WORK_CONTENTS] for _, record in salesforce.inserted] == [
             "作業内容1",
             "作業内容2",
         ]
@@ -427,7 +413,7 @@ class TestCreateTask:
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
         setup([job("0123456789", "C1", team="", route="局1")], salesforce)
 
-        assert salesforce.inserted[0][1][TASK_OWNER] == "USER1"
+        assert salesforce.inserted[0][1][Task2.OWNER] == "USER1"
 
     def test_blank_value_in_master_is_not_created(self, setup) -> None:
         """マスタの行はあっても ID が空なら、空の所有者で作らず「マスタに無い」にする。"""
@@ -452,7 +438,7 @@ class TestCreateTask:
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
         setup([job("0123456789", "C1")], salesforce)
 
-        assert salesforce.inserted[0][1][TASK_BODY].startswith("アポを2027/02/01以降")
+        assert salesforce.inserted[0][1][Task2.BODY].startswith("アポを2027/02/01以降")
 
     def test_no_or_many_contacts_are_not_created(self, setup) -> None:
         salesforce = FakeSalesforce(
@@ -666,7 +652,7 @@ class TestQueries:
         setup([job(f"000000000{index}", f"C{index}") for index in range(5)], salesforce)
 
         # 案件 2 件ずつ 3 回。1 回ごとに、連携キーの SOQL と旧連携キー（お客様ID）の SOQL の 2 つ
-        assert len([soql for soql in salesforce.soqls if f"FROM {TASK_OBJECT}" in soql]) == 6
+        assert len([soql for soql in salesforce.soqls if f"FROM {Task2.OBJECT}" in soql]) == 6
 
     def test_link_keys_are_split_to_keep_soql_short(self, setup, monkeypatch) -> None:
         """連携キーは IN_BATCH_SIZE 個ずつ別の SOQL にする（URL が長すぎて断られないように）。"""
@@ -674,10 +660,10 @@ class TestQueries:
         salesforce = FakeSalesforce(tasks=[], contacts=[])
         setup([job(f"000000000{index}", f"C{index}") for index in range(5)], salesforce)
 
-        key_soqls = [soql for soql in salesforce.soqls if f"{TASK_KEY} IN (" in soql]
+        key_soqls = [soql for soql in salesforce.soqls if f"{Task2.KEY} IN (" in soql]
         assert [soql.count("'000000000") for soql in key_soqls] == [2, 2, 1]
         # お客様ID の IN も、タスクとコンタクトの両方で同じ数ずつに分ける
-        in_soqls = [soql for soql in salesforce.soqls if f"{CUSTOMER_CODE} IN (" in soql]
+        in_soqls = [soql for soql in salesforce.soqls if f"{Contact.CUSTOMER_CODE} IN (" in soql]
         assert [soql.count("'C") for soql in in_soqls] == [2, 2, 1, 2, 2, 1]
 
     def test_quote_in_customer_id_is_escaped(self, setup) -> None:
@@ -714,7 +700,7 @@ class TestSubjectSettings:
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
         setup([job("0123456789", "C1")], salesforce)
 
-        assert [record[TASK_SUBJECT] for _, record in salesforce.inserted] == [
+        assert [record[Task2.SUBJECT] for _, record in salesforce.inserted] == [
             "【至急】日程調整依頼／回線"
         ]
 
@@ -834,12 +820,14 @@ class TestReadFromExcel:
         with CSV(path, read_only=True) as csv:
             rows = csv.read().to_rows()
         # 作る案件の 1 件だけ（コンタクトが無い案件は入らない）
-        assert [(row[TASK_KEY], row[TASK_SUBJECT], row[TASK_CONTACT]) for row in rows] == [
+        assert [(row[Task2.KEY], row[Task2.SUBJECT], row[Task2.CONTACT]) for row in rows] == [
             ("012345678901", "日程調整依頼（回線）", "CON1")
         ]
 
     def test_missing_column_stops(self, setup, tmp_path, monkeypatch) -> None:
-        self._use_excel(tmp_path, monkeypatch, tasks=[], contacts=[], task_columns=["Id", TASK_KEY])
+        self._use_excel(
+            tmp_path, monkeypatch, tasks=[], contacts=[], task_columns=["Id", Task2.KEY]
+        )
 
         with pytest.raises(ComkenError, match=r"タスク.*見出しがありません"):
             setup([job("0123456789", "C1")], FakeSalesforce(tasks=[], contacts=[]))
@@ -854,7 +842,7 @@ class TestReadFromExcel:
         (path,) = (tmp_path / "out").glob("取り込むタスク_*.csv")
         with CSV(path, read_only=True) as csv:
             rows = csv.read().to_rows()
-        assert [(row[TASK_KEY], row[TASK_SUBJECT], row[TASK_CONTACT]) for row in rows] == [
+        assert [(row[Task2.KEY], row[Task2.SUBJECT], row[Task2.CONTACT]) for row in rows] == [
             ("012345678901", "日程調整依頼（回線）", "CON1")
         ]
 

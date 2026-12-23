@@ -11,10 +11,10 @@ from comken.core.dates import now
 from comken.runtime import dry_run, is_dry_run
 from comken.toolbox.csv import CSV
 
-from src.salesforce import TASK_BODY, TASK_KEY, TASK_READY_DATE, TASK_SUBJECT
+from src.salesforce import Task2
 
 # 「前の○○」「後の○○」の列に出す名前。ここに無い項目は API 名のまま出る
-FIELD_NAMES = {TASK_SUBJECT: "件名", TASK_BODY: "本文"}
+FIELD_NAMES = {Task2.SUBJECT: "件名", Task2.BODY: "本文"}
 
 
 class Outcome:
@@ -47,8 +47,8 @@ def write_result_list(result: list[Switch], folder: Path) -> Path | None:
     for row in result:
         line = {
             "タスクID": row.task["Id"],
-            "連携キー": row.task[TASK_KEY],
-            "工事準備完了日": row.task[TASK_READY_DATE],
+            "連携キー": row.task[Task2.KEY],
+            "工事準備完了日": row.task[Task2.READY_DATE],
             "結果": row.outcome,
             "理由": row.reason,
         }

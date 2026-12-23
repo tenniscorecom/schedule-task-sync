@@ -8,16 +8,7 @@ from comken.core.text import normalize
 from comken.toolbox.salesforce.client import SalesforceBase
 
 from src.create.access import OLD_KEY
-from src.salesforce import (
-    CUSTOMER_CODE,
-    TASK_CONTACT,
-    TASK_CREATED,
-    TASK_KEY,
-    TASK_OBJECT,
-    TASK_STATUS,
-    TASK_SUBJECT,
-    soql_list,
-)
+from src.salesforce import Contact, Task2, soql_list
 
 # 1 回の SOQL に並べる連携キー・お客様ID の数。500 件を 1 回に並べると URL が長すぎて
 # 断られることがある
@@ -51,31 +42,31 @@ def find_tasks(
     """
     # SOQL は URL に載るので、IN_BATCH_SIZE 個ずつに分けて聞く（長すぎると断られる）
     where_clauses = [
-        f"{TASK_KEY} IN ({soql_list(list(batch))})"
+        f"{Task2.KEY} IN ({soql_list(list(batch))})"
         for batch in batched(dict.fromkeys(link_keys), IN_BATCH_SIZE, strict=False)
     ]
     # 連携キーを入れられなかった昔のタスクは、旧連携キーとカスタマーコードで探す
     where_clauses += [
-        f"{TASK_KEY} = '{OLD_KEY}' AND {CUSTOMER_CODE} IN ({soql_list(list(batch))})"
+        f"{Task2.KEY} = '{OLD_KEY}' AND {Task2.CUSTOMER_CODE} IN ({soql_list(list(batch))})"
         for batch in batched(customer_ids, IN_BATCH_SIZE, strict=False)
     ]
     # 連携キーとお客様ID の両方で当たったタスクは 1 つにまとめる（Id → 行）
     rows: dict[str, dict] = {}
     for where in where_clauses:
         for row in salesforce.query_rows(f"""
-SELECT Id, {TASK_KEY}, {TASK_SUBJECT}, {TASK_STATUS}, {TASK_CONTACT}, {CUSTOMER_CODE}
-FROM {TASK_OBJECT}
-WHERE {TASK_CREATED} = LAST_N_DAYS:{created_days} AND ({where})
+SELECT Id, {Task2.KEY}, {Task2.SUBJECT}, {Task2.STATUS}, {Task2.CONTACT}, {Task2.CUSTOMER_CODE}
+FROM {Task2.OBJECT}
+WHERE {Task2.CREATED} = LAST_N_DAYS:{created_days} AND ({where})
 """):
             rows[str(row["Id"])] = row
     return [
         Task(
             task_id=str(row["Id"]),
-            key=str(row.get(TASK_KEY, "")).strip(),
-            subject=normalize(row.get(TASK_SUBJECT)),
-            status=normalize(row.get(TASK_STATUS)),
-            has_contact=bool(row.get(TASK_CONTACT)),
-            customer_id=normalize(row.get(CUSTOMER_CODE)),
+            key=str(row.get(Task2.KEY, "")).strip(),
+            subject=normalize(row.get(Task2.SUBJECT)),
+            status=normalize(row.get(Task2.STATUS)),
+            has_contact=bool(row.get(Task2.CONTACT)),
+            customer_id=normalize(row.get(Task2.CUSTOMER_CODE)),
         )
         for row in rows.values()
     ]
@@ -88,10 +79,10 @@ def find_contacts(salesforce: SalesforceBase, customer_ids: list[str]) -> dict[s
     # URL が長すぎないよう、IN_BATCH_SIZE 個ずつに分けて聞く
     for batch in batched(customer_ids, IN_BATCH_SIZE, strict=False):
         for row in salesforce.query_rows(f"""
-SELECT Id, {CUSTOMER_CODE}
-FROM Contact
-WHERE {CUSTOMER_CODE} IN ({soql_list(list(batch))})
+SELECT Id, {Contact.CUSTOMER_CODE}
+FROM {Contact.OBJECT}
+WHERE {Contact.CUSTOMER_CODE} IN ({soql_list(list(batch))})
 """):
-            code = normalize(row.get(CUSTOMER_CODE))
+            code = normalize(row.get(Contact.CUSTOMER_CODE))
             contacts.setdefault(code, []).append(str(row["Id"]))
     return contacts

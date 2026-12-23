@@ -17,29 +17,19 @@ from comken.toolbox.excel import Excel
 
 from src.create.access import OLD_KEY
 from src.create.find_tasks import Task
-from src.salesforce import (
-    CUSTOMER_CODE,
-    TASK_CONTACT,
-    TASK_CREATED,
-    TASK_KEY,
-    TASK_STATUS,
-    TASK_SUBJECT,
-    TASK_TABLE,
-)
+from src.salesforce import Contact, Task2
 
-# ブックの中のテーブル名（Excel の「テーブル デザイン」で付ける名前）
-CONTACT_TABLE = "コンタクト"
-# テーブルに要る見出し。カスタマーコードの見出しは、タスク・コンタクトとも同じ（CUSTOMER_CODE）
+# テーブルに要る見出し。カスタマーコードの見出しは、タスク・コンタクトとも同じ
 TASK_COLUMNS = [
     "Id",
-    TASK_KEY,
-    TASK_SUBJECT,
-    TASK_STATUS,
-    TASK_CONTACT,
-    CUSTOMER_CODE,
-    TASK_CREATED,
+    Task2.KEY,
+    Task2.SUBJECT,
+    Task2.STATUS,
+    Task2.CONTACT,
+    Task2.CUSTOMER_CODE,
+    Task2.CREATED,
 ]
-CONTACT_COLUMNS = ["Id", CUSTOMER_CODE]
+CONTACT_COLUMNS = ["Id", Contact.CUSTOMER_CODE]
 
 
 class ExcelSource:
@@ -48,19 +38,19 @@ class ExcelSource:
     def __init__(self, path: Path, created_since: dt.date) -> None:
         """``created_since`` より前に作られたタスクは読まない（API の LAST_N_DAYS と同じ）。"""
         with Excel(path, read_only=True) as excel:
-            task_rows = _read(excel, TASK_TABLE, TASK_COLUMNS)
-            contact_rows = _read(excel, CONTACT_TABLE, CONTACT_COLUMNS)
+            task_rows = _read(excel, Task2.TABLE, TASK_COLUMNS)
+            contact_rows = _read(excel, Contact.TABLE, CONTACT_COLUMNS)
         tasks = [
             Task(
                 task_id=str(row["Id"]),
-                key=str(row[TASK_KEY]).strip(),
-                subject=normalize(row[TASK_SUBJECT]),
-                status=normalize(row[TASK_STATUS]),
-                has_contact=bool(row[TASK_CONTACT]),
-                customer_id=normalize(row[CUSTOMER_CODE]),
+                key=str(row[Task2.KEY]).strip(),
+                subject=normalize(row[Task2.SUBJECT]),
+                status=normalize(row[Task2.STATUS]),
+                has_contact=bool(row[Task2.CONTACT]),
+                customer_id=normalize(row[Task2.CUSTOMER_CODE]),
             )
             for number, row in enumerate(task_rows, start=2)
-            if _created_date(row[TASK_CREATED], number) >= created_since
+            if _created_date(row[Task2.CREATED], number) >= created_since
         ]
         # 毎回全部をなめると遅いので、連携キーと、旧連携キーのタスクのお客様ID で引けるようにする
         self._by_key: dict[str, list[Task]] = {}
@@ -72,7 +62,7 @@ class ExcelSource:
         # お客様ID → コンタクトの Id の一覧（API から読むときと同じ形）
         self._contacts: dict[str, list[str]] = {}
         for row in contact_rows:
-            code = normalize(row[CUSTOMER_CODE])
+            code = normalize(row[Contact.CUSTOMER_CODE])
             self._contacts.setdefault(code, []).append(str(row["Id"]))
 
     def find_tasks(self, link_keys: Iterable[str], customer_ids: list[str]) -> list[Task]:
@@ -99,7 +89,7 @@ class ExcelSource:
 
 
 # 突き合わせに使う列。数値のセルだと先頭の 0 が消え、タスクを見つけられずに二重に作る
-TEXT_COLUMNS = [TASK_KEY, CUSTOMER_CODE]
+TEXT_COLUMNS = [Task2.KEY, Task2.CUSTOMER_CODE]
 
 
 def _created_date(value: object, number: int) -> dt.date:
@@ -112,7 +102,7 @@ def _created_date(value: object, number: int) -> dt.date:
         return dt.date.fromisoformat(normalize(value)[:10].replace("/", "-"))
     except ValueError:
         raise ComkenError(
-            f"Excel のテーブル「{TASK_TABLE}」の「{TASK_CREATED}」が日付として読めません"
+            f"Excel のテーブル「{Task2.TABLE}」の「{Task2.CREATED}」が日付として読めません"
             f"（{number} 行目: {value!r}）。\n"
             "対処: Salesforce から書き出したままの値"
             "（例: 2026-12-01T03:00:00.000Z）を貼ってください。"

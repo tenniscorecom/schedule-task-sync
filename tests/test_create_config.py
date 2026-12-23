@@ -7,7 +7,7 @@ from comken.core.config import Config
 from comken.core.table import Table
 from comken.runtime import dry_run, is_dry_run
 
-import main_create as main_module
+import main as main_module
 import src.create.run as run_module
 from src.create.access import LINE_WORK, Job
 from src.create.decide import Outcome, Status
@@ -19,8 +19,8 @@ def _run_main(monkeypatch, config: Config) -> list[bool]:
     """main() を動かし、その中で dry-run が有効だったかを記録して返す。"""
     seen: list[bool] = []
     monkeypatch.setattr(main_module, "config", config)
-    monkeypatch.setattr(main_module, "run", lambda: seen.append(is_dry_run()) or [])
-    main_module.main()
+    monkeypatch.setattr(main_module, "run_create", lambda: seen.append(is_dry_run()) or [])
+    main_module.main(["create"])
     return seen
 
 
@@ -106,6 +106,19 @@ class TestExitCode:
     def test_exit_code(self, tmp_path, monkeypatch, outcomes, expected) -> None:
         monkeypatch.setattr(main_module, "config", write_config(tmp_path))
         result = [SimpleNamespace(outcome=outcome) for outcome in outcomes]
-        monkeypatch.setattr(main_module, "run", lambda: result)
+        monkeypatch.setattr(main_module, "run_create", lambda: result)
 
-        assert main_module.main() == expected
+        assert main_module.main(["create"]) == expected
+
+
+@pytest.mark.parametrize("argv", [[], ["sync"], ["create", "switch"]])
+def test_without_command_shows_usage(argv, monkeypatch) -> None:
+    """引数が無い・違うときは、どちらも動かさず、終了コード 2 で終わる。"""
+
+    def must_not_run() -> list:
+        raise AssertionError("動かしてはいけない")
+
+    monkeypatch.setattr(main_module, "run_create", must_not_run)
+    monkeypatch.setattr(main_module, "run_switch", must_not_run)
+
+    assert main_module.main(argv) == 2

@@ -18,7 +18,7 @@ from comken.runtime import is_dry_run
 from comken.toolbox.salesforce.client import SalesforceBase
 from comken.toolbox.salesforce.sites import Solution
 
-from src.salesforce import TASK_OBJECT
+from src.salesforce import Task2
 from src.switch.excel_source import read_ready_tasks
 from src.switch.main_task import build_changes, find_ready_tasks
 from src.switch.result_list import Outcome, Switch, write_import_list, write_result_list
@@ -71,7 +71,7 @@ def switch_task(salesforce: SalesforceBase, row: Switch) -> None:
     # 返事を受け取るまでは「結果不明」。送っている間に Ctrl+C で止めても、このまま CSV に残る
     row.outcome = Outcome.UNKNOWN
     try:
-        salesforce.update(TASK_OBJECT, row.task["Id"], row.changes)
+        salesforce.update(Task2.OBJECT, row.task["Id"], row.changes)
     except SalesforceRequestError as error:
         row.reason = error.detail
         if error.status_code >= HTTP_SERVER_ERROR:

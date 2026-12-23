@@ -34,7 +34,7 @@ from src.create.excel_source import ExcelSource
 from src.create.find_tasks import Task, find_contacts, find_tasks
 from src.create.new_task import MissingMasterError, build_task
 from src.create.result_list import Judgement, write_import_list, write_result_list
-from src.salesforce import TASK_OBJECT
+from src.salesforce import Task2
 
 logger = logging.getLogger(__name__)
 
@@ -183,7 +183,7 @@ def create_tasks(salesforce: SalesforceBase, result: list[Judgement]) -> None:
     targets = [row for row in result if row.status == Status.TO_CREATE]
     try:
         # 成功すると、送った順に、作ったタスクの Id が返る
-        task_ids = salesforce.insert_many(TASK_OBJECT, [row.record for row in targets])
+        task_ids = salesforce.insert_many(Task2.OBJECT, [row.record for row in targets])
     except SalesforceInsertError as error:
         # 一部だけ断られた。ほかは作れている
         _write_results(targets, error.record_ids, dict(error.failures))

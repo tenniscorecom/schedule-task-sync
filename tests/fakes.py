@@ -30,15 +30,7 @@ from src.create.access import (
     WORK_COMPANY_MASTER,
     Master,
 )
-from src.salesforce import (
-    CUSTOMER_CODE,
-    TASK_CONTACT,
-    TASK_CREATED,
-    TASK_KEY,
-    TASK_OBJECT,
-    TASK_STATUS,
-    TASK_SUBJECT,
-)
+from src.salesforce import Contact, Task2
 
 # テスト用の config.ini に書く、案件のクエリ名
 RECEIPT_QUERY = "Q_受付"
@@ -82,20 +74,20 @@ class FakeSalesforce:
     def query_rows(self, soql: str) -> Iterator[dict[str, Any]]:
         self.soqls.append(soql)
         select = soql.split("FROM")[0]
-        if "FROM Contact\n" in soql:
-            values = _in_values(soql, CUSTOMER_CODE)
+        if f"FROM {Contact.OBJECT}\n" in soql:
+            values = _in_values(soql, Contact.CUSTOMER_CODE)
             if values & self.broken_customer_ids:
                 raise SalesforceError("Salesforce に接続できませんでした")
             for contact in self.contacts:
                 if contact["CustomerCode"] in values:
-                    yield {"Id": contact["Id"], CUSTOMER_CODE: contact["CustomerCode"]}
+                    yield {"Id": contact["Id"], Contact.CUSTOMER_CODE: contact["CustomerCode"]}
             return
-        assert f"FROM {TASK_OBJECT}\n" in soql
-        keys = _in_values(soql, TASK_KEY)
+        assert f"FROM {Task2.OBJECT}\n" in soql
+        keys = _in_values(soql, Task2.KEY)
         # 旧連携キーのタスクは、旧連携キーの条件と一緒に聞いたときだけ、カスタマーコードで当たる
         old_customers = (
-            _in_values(soql, CUSTOMER_CODE)
-            if f"{TASK_KEY} = '{OLD_KEY}' AND {CUSTOMER_CODE} IN (" in soql
+            _in_values(soql, Task2.CUSTOMER_CODE)
+            if f"{Task2.KEY} = '{OLD_KEY}' AND {Task2.CUSTOMER_CODE} IN (" in soql
             else set()
         )
         for task in _recent_tasks(self.tasks, soql):
@@ -105,11 +97,11 @@ class FakeSalesforce:
             row = {"Id": task["Id"]}
             # SELECT に書いていない項目は返らない（書き忘れをテストで見つけるため）
             for field, value in (
-                (TASK_KEY, task["Key"]),
-                (TASK_SUBJECT, task["Subject"]),
-                (TASK_STATUS, task["Status"]),
-                (TASK_CONTACT, task["Contact"]),
-                (CUSTOMER_CODE, task["CustomerCode"]),
+                (Task2.KEY, task["Key"]),
+                (Task2.SUBJECT, task["Subject"]),
+                (Task2.STATUS, task["Status"]),
+                (Task2.CONTACT, task["Contact"]),
+                (Task2.CUSTOMER_CODE, task["CustomerCode"]),
             ):
                 if field in select:
                     row[field] = value
@@ -126,8 +118,8 @@ class FakeSalesforce:
         failures: list[tuple[int, str]] = []
         for start in range(0, len(records), self.batch_size):
             batch = records[start : start + self.batch_size]
-            self.sent.append([data[TASK_KEY] for data in batch])
-            contact_ids = {data.get(TASK_CONTACT) for data in batch}
+            self.sent.append([data[Task2.KEY] for data in batch])
+            contact_ids = {data.get(Task2.CONTACT) for data in batch}
             stop: SalesforceError | None = None
             if contact_ids & self.disconnected_contacts:
                 stop = SalesforceError("Salesforce に接続できませんでした")
@@ -146,7 +138,7 @@ class FakeSalesforce:
                     cause=stop,
                 ) from stop
             for offset, data in enumerate(batch):
-                if data.get(TASK_CONTACT) in self.rejected_contacts:
+                if data.get(Task2.CONTACT) in self.rejected_contacts:
                     record_ids.append("")
                     failures.append((start + offset, "FIELD_INTEGRITY_EXCEPTION: 作れません"))
                     continue
@@ -165,7 +157,7 @@ def _in_values(soql: str, field: str) -> set[str]:
 
 def _recent_tasks(tasks: list[dict[str, str]], soql: str) -> list[dict[str, str]]:
     """SOQL の作成日の条件（LAST_N_DAYS）に入るタスク。条件が無ければ止める（書き忘れ検出）。"""
-    days = re.search(rf"{TASK_CREATED} = LAST_N_DAYS:(\d+) AND ", soql)
+    days = re.search(rf"{Task2.CREATED} = LAST_N_DAYS:(\d+) AND ", soql)
     assert days, "SOQL に作成日の条件がありません"
     since = today() - dt.timedelta(days=int(days.group(1)))
     return [task for task in tasks if dt.date.fromisoformat(task["Created"][:10]) >= since]
@@ -320,14 +312,14 @@ def write_salesforce_excel(
     task_columns = task_columns or TASK_COLUMNS
     task_keys = {
         "Id": "Id",
-        TASK_KEY: "Key",
-        TASK_SUBJECT: "Subject",
-        TASK_STATUS: "Status",
-        TASK_CONTACT: "Contact",
-        CUSTOMER_CODE: "CustomerCode",
-        TASK_CREATED: "Created",
+        Task2.KEY: "Key",
+        Task2.SUBJECT: "Subject",
+        Task2.STATUS: "Status",
+        Task2.CONTACT: "Contact",
+        Task2.CUSTOMER_CODE: "CustomerCode",
+        Task2.CREATED: "Created",
     }
-    contact_keys = {"Id": "Id", CUSTOMER_CODE: "CustomerCode"}
+    contact_keys = {"Id": "Id", Contact.CUSTOMER_CODE: "CustomerCode"}
     book = Workbook()
     book.remove(book.active)
     for name, columns, keys, rows in [

@@ -7,7 +7,7 @@ from comken.core.dates import today
 from comken.toolbox.salesforce.client import SalesforceBase
 
 from src.create.find_tasks import find_tasks
-from src.salesforce import TASK_OBJECT, TASK_STATUS
+from src.salesforce import Task2
 from tests.fakes import FakeSalesforce, task
 
 
@@ -38,9 +38,9 @@ class TestFindTasks:
             created_days=30,
         )
 
-        task_soqls = [soql for soql in salesforce.soqls if f"FROM {TASK_OBJECT}" in soql]
+        task_soqls = [soql for soql in salesforce.soqls if f"FROM {Task2.OBJECT}" in soql]
         assert task_soqls
-        assert all(TASK_STATUS in soql for soql in task_soqls)
+        assert all(Task2.STATUS in soql for soql in task_soqls)
 
     def test_old_tasks_are_not_taken(self) -> None:
         """作成日が created_days 日より前のタスクは取らない（SOQL の LAST_N_DAYS）。"""

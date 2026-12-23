@@ -7,12 +7,12 @@ Salesforce の日程調整依頼タスク（カスタムオブジェクト「タ
 | `タスク作成.bat` | 受付システムの案件（Access のパススルークエリで読む）とタスクを突き合わせ、タスクが無い案件に先行アポのタスクを作る | `RUN.DRY_RUN` |
 | `本アポ切替.bat` | 工事準備完了日が入った先行アポのタスクを、本アポに切り替える（件名と本文を変える） | `RUN.SWITCH_DRY_RUN` |
 
-2 つは別々に動き、片方が止まってももう片方は動きます。`config.ini` と Salesforce の API 名（`src/salesforce.py` の先頭）は共通です。
+2 つは別々に動き、片方が止まってももう片方は動きます。入口は `main.py` 1 つで、引数（`create`・`switch`）で選びます。引数が無い・違うときは使い方を出して終了コード 2 で止まります。`config.ini` と Salesforce の API 名（`src/salesforce.py`）は共通です。
 
 ```text
-タスク作成.bat     → main_create.py → src/create/   タスク作成だけで使う
-本アポ切替.bat     → main_switch.py → src/switch/   本アポ切替だけで使う
-config.ini・src/salesforce.py                       両方で使う
+タスク作成.bat     → python main.py create → src/create/   タスク作成だけで使う
+本アポ切替.bat     → python main.py switch → src/switch/   本アポ切替だけで使う
+config.ini・src/salesforce.py                              両方で使う
 ```
 
 ## 運用（RPA から動かす）
@@ -177,7 +177,7 @@ Salesforce には、連携キーが同じタスクと、旧連携キーでカス
 | 作るタスクの本文の追加文 | `config.ini` の `[NEW_TASK] BODY_EXTRA`（空でよい） |
 | 作るタスクの本文・状況・プライオリティ・アポイントステータス・レコードタイプと作業内容（回線工事・光テレビ）の ID | `src/create/new_task.py` の先頭（サンドボックスと本番で ID が違う） |
 | 連携キーの 11 桁目・旧連携キー（`999999999901`）・光テレビが要るときの値・列名・マスタ | `src/create/access.py` の先頭 |
-| Salesforce の API 名 | `src/salesforce.py` の先頭 |
+| Salesforce の API 名（オブジェクト・項目。本アポ切替だけ・タスク作成だけで使うものも全部） | `src/salesforce.py` の `Task2`・`Contact`（使う側は `Task2.SUBJECT` のように書く） |
 | 電話コンサルの状況 | `src/create/decide.py` の先頭 |
 
 ほかに直すのは、次の 2 つのときです。
@@ -209,6 +209,8 @@ Salesforce には、連携キーが同じタスクと、旧連携キーでカス
 ```powershell
 タスク作成.bat
 ```
+
+（`python main.py create` と同じ）
 
 **既定は dry-run です。** Salesforce にタスクを作らず、結果ごとの件数をログ（画面と `logs` フォルダ）に、案件ごとの結果を CSV に出すだけです。
 
@@ -284,7 +286,7 @@ CSV の結果「未送信」の案件を確かめてから、`config.ini` の `R
 | 対象のタスクを取る SOQL | `src/switch/main_task.py` の `find_ready_tasks` |
 | 終わったとみなす状況（完了・取り下げ） | `src/switch/main_task.py` の `DONE_STATUSES` |
 | 変えた後の本文 | `src/switch/main_task.py` の `NEW_BODY`（改行も見たまま入る。`{今の本文}` の後ろに追記する。消すと置き換えになる） |
-| 変える項目 | `src/switch/main_task.py` の `build_changes` に 1 行足す（例: `TASK_STATUS: "未着手",`）。前の値も CSV に残すには SOQL の `SELECT` にも足す |
+| 変える項目 | `src/switch/main_task.py` の `build_changes` に 1 行足す（例: `Task2.STATUS: "未着手",`）。前の値も CSV に残すには SOQL の `SELECT` にも足す |
 
 - 作る件名（`NEW`）に `BEFORE` の言葉を入れておきます。件名に無いタスクは切り替わりません。
 - `AFTER` に `BEFORE` と同じ言葉を入れません（例: 先行アポ → 先行アポ済）。何度も切り替わり、本文に同じ文が増えます。
@@ -307,7 +309,7 @@ with Solution(sandbox=True) as salesforce:
             print(field["label"], field["relationshipName"])
 ```
 
-`src/salesforce.py` の `TASK_READY_DATE` に「参照の名前.項目の名前」（例: `Contact__r.ReadyDate__c`）と書きます。
+`src/salesforce.py` の `Task2.READY_DATE` に「参照の名前.項目の名前」（例: `Contact__r.ReadyDate__c`）と書きます。
 型が `date` でなければ、今のままでは動きません。
 API が使えなければ、「設定」→「オブジェクトマネージャー」→「取引先責任者」→「項目とリレーション」で探せます。
 
