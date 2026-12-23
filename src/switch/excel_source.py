@@ -2,7 +2,8 @@
 
 Salesforce から書き出したタスク2 を、ブックのテーブル「タスク」に貼っておく。見出しは API 名。
 ブックもテーブルもタスク作成（src/create/excel_source.py）と共通で、要る列が少し違う。
-API から読むときと同じタスクが対象になるよう、項目と条件は main_task.py の SOQL と同じにする。
+API から読むときと同じタスクが対象になるよう、項目は main_task.py の TASK_FIELDS を使い、
+条件は main_task.py の SOQL の WHERE と同じにする。
 
 config.ini の ``[SALESFORCE] READ_FROM_EXCEL = true`` のときに使う。
 """
@@ -16,24 +17,23 @@ from comken.exceptions import ComkenError
 from comken.toolbox.excel import Excel
 
 from src.salesforce import Task2
-from src.switch.main_task import DONE_STATUSES
 
-# テーブルに要る見出し（src/switch/main_task.py の SELECT と同じ。足したらここにも足す）
-TASK_COLUMNS = ["Id", Task2.KEY, Task2.READY_DATE, Task2.SUBJECT, Task2.BODY, Task2.STATUS]
+# テーブルに要る見出しは、SOQL の SELECT と同じ TASK_FIELDS
+from src.switch.main_task import DONE_STATUSES, TASK_FIELDS
 
 
 def read_ready_tasks(path: Path) -> list[dict[str, Any]]:
     """対象のタスクを、API から読むときと同じ {API 名: 値} の形で返す。"""
     with Excel(path, read_only=True) as excel:
         rows = excel.read_table(Task2.TABLE)
-    if missing := [column for column in TASK_COLUMNS if column not in rows.columns]:
+    if missing := [column for column in TASK_FIELDS if column not in rows.columns]:
         raise ComkenError(
             f"Excel のテーブル「{Task2.TABLE}」に見出しがありません: {', '.join(missing)}\n"
-            f"対処: 見出しを API 名（{', '.join(TASK_COLUMNS)}）にしてください。"
+            f"対処: 見出しを API 名（{', '.join(TASK_FIELDS)}）にしてください。"
         )
     return [
         {
-            **{column: str(row[column]) for column in TASK_COLUMNS},
+            **{column: str(row[column]) for column in TASK_FIELDS},
             Task2.READY_DATE: _to_iso_date(row[Task2.READY_DATE], number),
         }
         for number, row in enumerate(rows, start=2)

@@ -307,7 +307,8 @@ def write_salesforce_excel(
     from openpyxl import Workbook
     from openpyxl.worksheet.table import Table as ExcelTable
 
-    from src.create.excel_source import CONTACT_COLUMNS, TASK_COLUMNS
+    from src.create.excel_source import TASK_COLUMNS
+    from src.create.find_tasks import CONTACT_FIELDS
 
     task_columns = task_columns or TASK_COLUMNS
     task_keys = {
@@ -324,7 +325,7 @@ def write_salesforce_excel(
     book.remove(book.active)
     for name, columns, keys, rows in [
         ("タスク", task_columns, task_keys, tasks),
-        ("コンタクト", CONTACT_COLUMNS, contact_keys, contacts),
+        ("コンタクト", CONTACT_FIELDS, contact_keys, contacts),
     ]:
         sheet = book.create_sheet(name)
         sheet.append(columns)

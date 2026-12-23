@@ -13,6 +13,10 @@ from src.salesforce import Contact, Task2, soql_list
 # 1 回の SOQL に並べる連携キー・お客様ID の数。500 件を 1 回に並べると URL が長すぎて
 # 断られることがある
 IN_BATCH_SIZE = 200
+# 取る項目。SOQL の SELECT にも、Excel から読むときに要る見出しにも、この一覧を使う
+# （足すのはここだけ。src/create/excel_source.py も同じ一覧を見る）
+TASK_FIELDS = ["Id", Task2.KEY, Task2.SUBJECT, Task2.STATUS, Task2.CONTACT, Task2.CUSTOMER_CODE]
+CONTACT_FIELDS = ["Id", Contact.CUSTOMER_CODE]
 
 
 @dataclass(frozen=True)
@@ -54,7 +58,7 @@ def find_tasks(
     rows: dict[str, dict] = {}
     for where in where_clauses:
         for row in salesforce.query_rows(f"""
-SELECT Id, {Task2.KEY}, {Task2.SUBJECT}, {Task2.STATUS}, {Task2.CONTACT}, {Task2.CUSTOMER_CODE}
+SELECT {", ".join(TASK_FIELDS)}
 FROM {Task2.OBJECT}
 WHERE {Task2.CREATED} = LAST_N_DAYS:{created_days} AND ({where})
 """):
@@ -79,7 +83,7 @@ def find_contacts(salesforce: SalesforceBase, customer_ids: list[str]) -> dict[s
     # URL が長すぎないよう、IN_BATCH_SIZE 個ずつに分けて聞く
     for batch in batched(customer_ids, IN_BATCH_SIZE, strict=False):
         for row in salesforce.query_rows(f"""
-SELECT Id, {Contact.CUSTOMER_CODE}
+SELECT {", ".join(CONTACT_FIELDS)}
 FROM {Contact.OBJECT}
 WHERE {Contact.CUSTOMER_CODE} IN ({soql_list(list(batch))})
 """):

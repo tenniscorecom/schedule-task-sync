@@ -16,20 +16,12 @@ from comken.exceptions import ComkenError
 from comken.toolbox.excel import Excel
 
 from src.create.access import OLD_KEY
-from src.create.find_tasks import Task
+from src.create.find_tasks import CONTACT_FIELDS, TASK_FIELDS, Task
 from src.salesforce import Contact, Task2
 
-# テーブルに要る見出し。カスタマーコードの見出しは、タスク・コンタクトとも同じ
-TASK_COLUMNS = [
-    "Id",
-    Task2.KEY,
-    Task2.SUBJECT,
-    Task2.STATUS,
-    Task2.CONTACT,
-    Task2.CUSTOMER_CODE,
-    Task2.CREATED,
-]
-CONTACT_COLUMNS = ["Id", Contact.CUSTOMER_CODE]
+# テーブルに要る見出しは、SOQL の SELECT と同じ一覧（src/create/find_tasks.py）。
+# タスクは、API なら WHERE で絞る作成日時も、Excel では読んで絞るので足す
+TASK_COLUMNS = [*TASK_FIELDS, Task2.CREATED]
 
 
 class ExcelSource:
@@ -39,7 +31,7 @@ class ExcelSource:
         """``created_since`` より前に作られたタスクは読まない（API の LAST_N_DAYS と同じ）。"""
         with Excel(path, read_only=True) as excel:
             task_rows = _read(excel, Task2.TABLE, TASK_COLUMNS)
-            contact_rows = _read(excel, Contact.TABLE, CONTACT_COLUMNS)
+            contact_rows = _read(excel, Contact.TABLE, CONTACT_FIELDS)
         tasks = [
             Task(
                 task_id=str(row["Id"]),

@@ -193,7 +193,7 @@ Salesforce には、連携キーが同じタスクと、旧連携キーでカス
 1. Salesforce からタスク2・コンタクトを書き出し、1 つの Excel に貼る
    - テーブル「タスク」: 見出しは `Id`・`LinkKey__c`・`Subject__c`・`Status__c`・`Contact__c`・`CustomerCode__c`・`CreatedDate`（作成日で API と同じく絞る）
    - テーブル「コンタクト」: 見出しは `Id`・`CustomerCode__c`
-   - テーブル名・見出しは `src/create/excel_source.py` の先頭にある。レポートの見出し（項目の表示名）で貼るなら、そこを直す
+   - 見出しは SOQL で取る項目と同じ（`src/create/find_tasks.py` の `TASK_FIELDS`・`CONTACT_FIELDS`。タスクはそれに `CreatedDate` を足す）。テーブル名は `src/salesforce.py` の `Task2.TABLE`・`Contact.TABLE`
 2. `config.ini` の `READ_FROM_EXCEL = true`、`EXCEL_PATH` にその Excel を書いて実行する
    - Salesforce には繋がない。判定はいつもと同じで、作る案件は結果の CSV で「未送信」になる
    - `LinkKey__c`・カスタマーコードの列は、書式を「文字列」にして貼る（数値だと先頭の 0 が消えるので止まる）
@@ -284,13 +284,14 @@ CSV の結果「未送信」の案件を確かめてから、`config.ini` の `R
 |---|---|
 | 件名の言葉（先行アポ・本アポ） | `config.ini` の `[SUBJECT]` の `BEFORE`・`AFTER` |
 | 対象のタスクを取る SOQL | `src/switch/main_task.py` の `find_ready_tasks` |
+| 取る項目（SOQL の SELECT と Excel の見出しの両方） | `src/switch/main_task.py` の `TASK_FIELDS` |
 | 終わったとみなす状況（完了・取り下げ） | `src/switch/main_task.py` の `DONE_STATUSES` |
 | 変えた後の本文 | `src/switch/main_task.py` の `NEW_BODY`（改行も見たまま入る。`{今の本文}` の後ろに追記する。消すと置き換えになる） |
-| 変える項目 | `src/switch/main_task.py` の `build_changes` に 1 行足す（例: `Task2.STATUS: "未着手",`）。前の値も CSV に残すには SOQL の `SELECT` にも足す |
+| 変える項目 | `src/switch/main_task.py` の `build_changes` に 1 行足す（例: `Task2.STATUS: "未着手",`）。前の値も CSV に残すには `TASK_FIELDS` にも足す |
 
 - 作る件名（`NEW`）に `BEFORE` の言葉を入れておきます。件名に無いタスクは切り替わりません。
 - `AFTER` に `BEFORE` と同じ言葉を入れません（例: 先行アポ → 先行アポ済）。何度も切り替わり、本文に同じ文が増えます。
-- Excel から読んでいる間は、`SELECT` と `AND` に足したものを `src/switch/excel_source.py` にも足します。
+- 取る項目は `src/switch/main_task.py` の `TASK_FIELDS` 1 か所で、SOQL の `SELECT` と Excel の見出しの両方がこれを使います。対象の条件（`AND`）を足したときだけ、`src/switch/excel_source.py` にも同じ条件を足します。
 
 ### 工事準備完了日の API 名
 

@@ -14,6 +14,9 @@ from src.salesforce import Task2, soql_list
 
 # ━━ 1. 変える前: 対象のタスクを取る SOQL ━━
 
+# 取る項目。SOQL の SELECT にも、Excel から読むときに要る見出しにも、この一覧を使う
+# （足すのはここだけ。src/switch/excel_source.py も同じ一覧を見る）
+TASK_FIELDS = ["Id", Task2.KEY, Task2.READY_DATE, Task2.SUBJECT, Task2.BODY, Task2.STATUS]
 # 終わったタスクの状況。この状況のタスクは対象にしない
 DONE_STATUSES = ["完了", "取り下げ"]
 
@@ -21,14 +24,14 @@ DONE_STATUSES = ["完了", "取り下げ"]
 def find_ready_tasks(salesforce: SalesforceBase) -> list[dict[str, Any]]:
     """対象のタスクを取る。1 件は {API 名: 値} の辞書で、そのまま build_changes に渡る。
 
-    - 使う項目を増やす: SELECT に足す
+    - 使う項目を増やす: 上の TASK_FIELDS に足す
     - 対象の条件を増やす: AND の行を足す。例:
         AND {Task2.READY_DATE} >= 2026-12-01     … この日以降だけ（日付に引用符は付けない）
         AND {Task2.READY_DATE} = LAST_N_DAYS:30  … 30 日前から今日まで
     """
     return list(
         salesforce.query_rows(f"""
-SELECT Id, {Task2.KEY}, {Task2.READY_DATE}, {Task2.SUBJECT}, {Task2.BODY}, {Task2.STATUS}
+SELECT {", ".join(TASK_FIELDS)}
 FROM {Task2.OBJECT}
 WHERE {Task2.READY_DATE} != null
 AND {Task2.SUBJECT} LIKE '%{config.SUBJECT.SCHEDULE}%'
@@ -55,7 +58,7 @@ def build_changes(task: dict[str, Any]) -> dict[str, Any]:
     """左が変える項目、右が入れる値。ここに無い項目は変わらない。
 
     - 変える項目を増やす: 1 行足す（例: Task2.STATUS: "未着手",）。変える前の値も結果の CSV に
-      残せるよう、同じ項目を上の SELECT にも足す
+      残せるよう、同じ項目を上の TASK_FIELDS にも足す
     """
     # 件名は言葉を置き換える。
     # 例: ■先行アポ 日程調整依頼(回線_ホーム) → ■本アポ 日程調整依頼(回線_ホーム)
