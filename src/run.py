@@ -1,6 +1,6 @@
 """案件に日程調整依頼タスク（タスク2）が無ければ作る。全体の流れ。
 
-0. 止まる原因（設定・出力先・Excel の中身・Salesforce へのログイン）を、先にまとめて確かめる
+0. 止まる原因（出力先・Excel の中身・Salesforce へのログイン）を、先にまとめて確かめる
 1. Access から案件とマスタを読み、全部の案件を「未判定」として結果に並べる
    （光テレビも要る行は、回線工事と光テレビの 2 件になる）
 2. 案件 500 件ずつ、そのタスクとコンタクトを Salesforce から取り、案件ごとに判定する
@@ -19,7 +19,6 @@ from functools import partial
 from comken import config
 from comken.core.dates import today
 from comken.exceptions import (
-    ComkenError,
     SalesforceInsertError,
     SalesforceInsertStoppedError,
     SalesforceRequestError,
@@ -29,8 +28,8 @@ from comken.toolbox.access import AccessDatabase
 from comken.toolbox.salesforce.client import SalesforceBase
 from comken.toolbox.salesforce.sites import Solution
 
-from src.access import Job, Masters, read_masters, to_jobs
-from src.decide import Outcome, Status, Subjects, decide, read_subjects, read_text_value
+from src.access import LINE_WORK, TV_WORK, Job, Masters, read_masters, to_jobs
+from src.decide import Outcome, Status, Subjects, decide
 from src.excel_source import ExcelSource
 from src.new_task import MissingMasterError, build_task
 from src.result_list import Judgement, write_import_list, write_result_list
@@ -53,25 +52,19 @@ OUTCOME_ORDER = [
 ]
 
 
-def read_created_days(value: object) -> int:
-    """config.ini の [SALESFORCE] TASK_CREATED_DAYS（何日前に作ったタスクまで見るか）を確かめる。"""
-    # bool は int の仲間なので先に外す（true と書いても 1 日として動かないように）
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ComkenError(
-            f"config.ini の [SALESFORCE] TASK_CREATED_DAYS が 1 以上の数ではありません: {value!r}\n"
-            "対処: 何日前に作られたタスクまで見るかを、数で書いてください（例: 30）。"
-        )
-    return value
-
-
 def run() -> list[Judgement]:
     """案件とタスクを突き合わせ、足りないタスクを作り、案件ごとの判定を返す。"""
     # ── 0. 止まる原因は、Access を読む前にまとめて確かめる ──
-    # （設定の書き方・出力先・Excel の中身・Salesforce へのログイン。途中で止まると読み直しになる）
-    subjects = read_subjects(config.SUBJECT)
+    # （出力先・Excel の中身・Salesforce へのログイン。途中で止まると読み直しになる）
+    subjects = Subjects(
+        schedule=config.SUBJECT.SCHEDULE,
+        words={LINE_WORK: config.SUBJECT.LINE, TV_WORK: config.SUBJECT.TV},
+        consult=config.SUBJECT.CONSULT,
+        new_format=config.SUBJECT.NEW,
+    )
     # 本文の後ろに付ける文（空でもよい）
-    body_extra = read_text_value(config.NEW_TASK, "NEW_TASK", "BODY_EXTRA").strip()
-    created_days = read_created_days(config.SALESFORCE.TASK_CREATED_DAYS)
+    body_extra = config.NEW_TASK.BODY_EXTRA
+    created_days = config.SALESFORCE.TASK_CREATED_DAYS
     # 出力先は最後に使うので、先に作っておく（作れない場所なら、ここで止まる）
     config.RESULT.OUTPUT_FOLDER.mkdir(parents=True, exist_ok=True)
     with ExitStack() as stack:

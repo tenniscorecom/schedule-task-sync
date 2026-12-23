@@ -11,7 +11,6 @@ from pathlib import Path
 
 import pytest
 from comken import dry_run
-from comken.core.config import Config
 from comken.core.dates import today
 from comken.core.table import Table
 from comken.exceptions import ComkenError, SalesforceError, SalesforceInsertStoppedError
@@ -719,19 +718,6 @@ class TestSubjectSettings:
             "【至急】日程調整依頼／回線"
         ]
 
-    def test_new_subject_without_words_stops(self, setup, tmp_path, monkeypatch) -> None:
-        """件名に {工事} が無いと、次の実行で見分けられず同じタスクを毎回作るので止まる。"""
-        monkeypatch.setattr(
-            run_module,
-            "config",
-            write_config(tmp_path, name="subject.ini", new_subject="{日程調整}"),
-        )
-        salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
-
-        with pytest.raises(ComkenError, match=r"\[SUBJECT\] NEW"):
-            setup([job("0123456789", "C1")], salesforce)
-        assert salesforce.inserted == []
-
 
 class TestStopsBeforeReadingAccess:
     """止まる原因は、Access を読む前に確かめる（読み終わってから止まると、やり直しになる）。"""
@@ -767,18 +753,6 @@ class TestStopsBeforeReadingAccess:
         with pytest.raises(ComkenError, match="見出しがありません"):
             run()
 
-    def test_body_extra_with_slash_stops_first(self, setup, tmp_path, monkeypatch) -> None:
-        """追加文に「/」が入ると、値が Path になって本文が壊れるので、Access を読む前に止める。"""
-        monkeypatch.setattr(
-            run_module,
-            "config",
-            write_config(tmp_path, name="extra.ini", body_extra="平日/祝日"),
-        )
-        self._access_must_not_open(monkeypatch)
-
-        with pytest.raises(ComkenError, match="BODY_EXTRA"):
-            run()
-
 
 class TestCreatedDays:
     """作成日が TASK_CREATED_DAYS 日より前のタスクは、無いものとして扱う。"""
@@ -792,17 +766,6 @@ class TestCreatedDays:
         result = setup([job("0123456789", "C1")], salesforce)
 
         assert _status(result, "0123456789") == Status.CREATED
-
-    @pytest.mark.parametrize("value", ["0", "abc", "true"])
-    def test_bad_days_stops(self, setup, tmp_path, monkeypatch, value) -> None:
-        monkeypatch.setattr(
-            run_module, "config", write_config(tmp_path, name="days.ini", created_days=value)
-        )
-        salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
-
-        with pytest.raises(ComkenError, match="TASK_CREATED_DAYS"):
-            setup([job("0123456789", "C1")], salesforce)
-        assert salesforce.inserted == []
 
 
 class TestReadFromExcel:
@@ -919,13 +882,3 @@ class TestReviewFixes:
 
         with pytest.raises(ComkenError, match="数値になっています"):
             setup([job("0123456789", "C1")], FakeSalesforce(tasks=[], contacts=[]))
-
-    def test_empty_subject_word_stops(self, setup, tmp_path, monkeypatch) -> None:
-        """件名の言葉が空だと、どの件名にも含まれるとみなされるので止まる。"""
-        path = tmp_path / "empty.ini"
-        text = (tmp_path / "config.ini").read_text(encoding="utf-8")  # setup が書いたもの
-        path.write_text(text.replace("TV = 光テレビ", "TV ="), encoding="utf-8")
-        monkeypatch.setattr(run_module, "config", Config(path))
-
-        with pytest.raises(ComkenError, match=r"\[SUBJECT\] TV が空"):
-            setup([job("0123456789", "C1")], FakeSalesforce(tasks=[], contacts=[CON1]))
