@@ -22,7 +22,7 @@ class Subjects(NamedTuple):
     new_format: str  # 作るタスクの件名。{日程調整} と {工事} が上の言葉になる
 
     def new_subject(self, work_type: str) -> str:
-        """作るタスクの件名（例: 日程調整依頼（回線））。"""
+        """作るタスクの件名（例: ◼︎先行アポ 日程調整依頼(回線_ホーム)）。"""
         return self.new_format.format(日程調整=self.schedule, 工事=self.words[work_type])
 
 
