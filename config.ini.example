@@ -15,8 +15,8 @@ SWITCH_DRY_RUN = true
 ; true ならサンドボックス、false なら本番の組織（Solution）に繋ぐ
 SANDBOX = true
 ; 本番の API がまだ使えない間だけ true。Salesforce に繋がず、タスク2・コンタクトを
-; 下の Excel から読み、作るタスクは「取り込むタスク_日時.csv」、本アポに
-; 変える中身は「取り込む本タスク_日時.csv」に書く（Web 画面から取り込む）。
+; 下の Excel から読み、作るタスクは「取り込むタスク_日付.csv」、本アポに
+; 変える中身は「取り込む本タスク_日付.csv」に書く（Web 画面から取り込む）。
 ; API が使えるようになったら false に戻す（ほかは直さなくてよい）
 READ_FROM_EXCEL = false
 ; タスク2・コンタクトを貼った Excel。テーブル「タスク」「コンタクト」、見出しは API 名
