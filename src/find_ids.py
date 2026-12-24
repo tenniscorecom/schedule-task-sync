@@ -1,8 +1,7 @@
 """社内で入れる Salesforce の内部 ID を調べ、CSV に書く（読むだけ。タスクは作らない・変えない）。
 
-調べるのは、作るタスクに入れる 4 つ（``TARGETS``）。それぞれの候補を全部並べ、最近の
-日程調整依頼タスクで何回使われているかを、回線工事と光テレビに分けて付ける。
-使われている数が多いものが、入れる ID の候補になる。
+調べるのは、作るタスクに入れる 4 つ（``TARGETS``）。最近の日程調整依頼タスクで実際に使われて
+いる値だけを、使われている数（回線工事と光テレビに分ける）と名前を付けて並べる。
 ID はサンドボックスと本番で違うので、``config.ini`` の ``SALESFORCE.SANDBOX`` を変えて別々に調べる。
 """
 
@@ -29,22 +28,33 @@ TARGETS = {
 }
 # 使われている数を、何日前に作られたタスクまで数えるか
 USED_DAYS = 90
-# 候補をしぼる条件（所有者になれるのは、有効なユーザーとキューだけ）
-CONDITIONS = {"User": "WHERE IsActive = true", "Group": "WHERE Type = 'Queue'"}
+# 今も入れられるものだけに名前を付ける条件（無効になったユーザーなどは入れられない）
+CONDITIONS = {
+    "RecordType": "AND IsActive = true",
+    "User": "AND IsActive = true",
+    "Group": "AND Type = 'Queue'",
+}
 
 
 def run() -> Path | None:
-    """4 つの項目の候補と使われている数を CSV に書き、書いたファイルを返す。"""
+    """4 つの項目で使われている値を CSV に書き、書いたファイルを返す。"""
     folder = config.RESULT.OUTPUT_FOLDER
     folder.mkdir(parents=True, exist_ok=True)
     sandbox = config.SALESFORCE.SANDBOX
     words = {"回線工事": config.SUBJECT.LINE, "光テレビ": config.SUBJECT.TV}
     with Solution(sandbox=sandbox) as salesforce:
         rows = find_ids(salesforce, config.SUBJECT.SCHEDULE, words)
+    if not rows:
+        logger.warning(
+            "%d 日以内の日程調整依頼タスクが見つからず、調べられませんでした。"
+            "config.ini の SUBJECT の言葉が、実際の件名と合っているか確かめてください",
+            USED_DAYS,
+        )
+        return None
     # どちらの組織の ID か、ファイル名だけで分かるようにする
     name = f"内部ID_{'サンドボックス' if sandbox else '本番'}"
     path = write_csv(rows, folder, name, mark_dry_run=False)
-    logger.info("内部 ID の候補を CSV に書きました（%d 件）: %s", len(rows), path)
+    logger.info("使われている内部 ID を CSV に書きました（%d 件）: %s", len(rows), path)
     return path
 
 
@@ -66,18 +76,12 @@ def find_ids(
                 "確かめてください。"
             )
         field = fields[field_name]
-        candidates = (
-            _record_types(task)
-            if field_name == Task2.RECORD_TYPE_ID
-            else _candidates(salesforce, field)
-        )
         used = {
             work: _count_used(salesforce, field_name, schedule, word)
             for work, word in words.items()
         }
-        # 使われているのに候補に無い値（無効になったユーザーなど）も、見落とさないよう並べる
-        for value in {value for counts in used.values() for value in counts} - candidates.keys():
-            candidates[value] = ("", "（候補に無い。無効になったものなど）")
+        values = {value for counts in used.values() for value in counts}
+        names = _names(salesforce, field, values) if values else {}
         found = [
             {
                 "項目": field["label"],
@@ -88,27 +92,20 @@ def find_ids(
                 **{f"使用数（{work}）": counts.get(value, 0) for work, counts in used.items()},
                 "入れる場所": place,
             }
-            for value, (kind, name) in candidates.items()
+            for value in values
+            for kind, name in [names.get(value, ("", "（今は入れられない。無効になったものなど）"))]
         ]
         found.sort(key=lambda row: (-sum(row[f"使用数（{work}）"] for work in words), row["名前"]))
         rows += found
     return rows
 
 
-def _record_types(task: dict[str, Any]) -> dict[str, tuple[str, str]]:
-    """タスク2 の有効なレコードタイプ。ID →（種類, 名前）。"""
-    return {
-        info["recordTypeId"]: ("レコードタイプ", info["name"])
-        for info in task["recordTypeInfos"]
-        # master は、レコードタイプを使わないときの仮のもの
-        if info["active"] and not info["master"]
-    }
+def _names(
+    salesforce: SalesforceBase, field: dict[str, Any], values: set[str]
+) -> dict[str, tuple[str, str]]:
+    """使われている値の名前。値 →（種類, 名前）。
 
-
-def _candidates(salesforce: SalesforceBase, field: dict[str, Any]) -> dict[str, tuple[str, str]]:
-    """項目に入れられる値。値 →（種類, 名前）。
-
-    参照項目なら参照先のレコードの ID、選択リストなら選択肢の値。
+    参照項目なら参照先のレコードの名前、選択リストなら選択肢の表示名。
     """
     if field["type"] != "reference":
         return {
@@ -116,7 +113,7 @@ def _candidates(salesforce: SalesforceBase, field: dict[str, Any]) -> dict[str, 
             for choice in field["picklistValues"]
             if choice["active"]
         }
-    candidates: dict[str, tuple[str, str]] = {}
+    names: dict[str, tuple[str, str]] = {}
     for object_name in field["referenceTo"]:
         target = salesforce.describe_object(object_name)
         # 名前の項目は Name とは限らないので、Salesforce に聞く
@@ -124,10 +121,11 @@ def _candidates(salesforce: SalesforceBase, field: dict[str, Any]) -> dict[str, 
         for row in salesforce.query_rows(f"""
 SELECT Id, {name_field}
 FROM {object_name}
+WHERE Id IN ({soql_list(sorted(values))})
 {CONDITIONS.get(object_name, "")}
 """):
-            candidates[row["Id"]] = (target["label"], row[name_field])
-    return candidates
+            names[row["Id"]] = (target["label"], row[name_field])
+    return names
 
 
 def _count_used(
