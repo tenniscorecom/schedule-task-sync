@@ -287,6 +287,7 @@ CSV の結果「未送信」の案件を確かめてから、`config.ini` の `R
    - 件名に「日程調整依頼」と「先行アポ」がある（切り替えると「本アポ」になるので、次の実行では対象から外れる）
    - 件名に「回線_ホーム」か「光TV」のどちらかがある（ほかの工事のタスクは触らない）
    - 状況が「完了」「取り下げ」ではない（終わったタスクは触らない）
+   - 作成日が 30 日前（`config.ini` の `SALESFORCE.TASK_CREATED_DAYS`。タスク作成と共通）から今日まで。**工事準備完了日がそれより後に入ったタスクは切り替わらない**ので、漏れるときは日数を延ばす
 2. 件名・本文を 1 件ずつ書き換える
 3. 結果ごとの件数をログに出し、対象の全部のタスクの結果を CSV（`OUTPUT_FOLDER` の
    `本タスク切替結果_日時.csv`。dry-run のときは `本タスク切替結果_日時_dry-run.csv`）に書く
@@ -323,6 +324,7 @@ CSV の結果「未送信」の案件を確かめてから、`config.ini` の `R
 | 件名の言葉（先行アポ・本アポ） | `config.ini` の `[SUBJECT]` の `BEFORE`・`AFTER` |
 | 対象のタスクを取る SOQL | `src/switch/main_task.py` の `find_ready_tasks` |
 | 取る項目（SOQL の SELECT と Excel の見出しの両方） | `src/switch/main_task.py` の `TASK_FIELDS` |
+| 何日前に作られたタスクまで対象にするか（既定 30 日） | `config.ini` の `SALESFORCE.TASK_CREATED_DAYS`（タスク作成と共通） |
 | 終わったとみなす状況（完了・取り下げ） | `src/switch/main_task.py` の `DONE_STATUSES` |
 | 変えた後の本文 | `src/switch/main_task.py` の `NEW_BODY`（改行も見たまま入る。`{今の本文}` の後ろに追記する。消すと置き換えになる） |
 | 変える項目 | `src/switch/main_task.py` の `build_changes` に 1 行足す（例: `Task2.STATUS: "未着手",`）。前の値も CSV に残すには `TASK_FIELDS` にも足す |
@@ -362,8 +364,8 @@ API が使えなければ、「設定」→「オブジェクトマネージャ�
 
 ## 初めて本番で動かす前に（本アポ切替）
 
-完了・取り下げになっていなければ、工事準備完了日が入っている古いタスクも対象になります。
-先に dry-run の CSV で件数と中身を確かめてください。古いものを外すときは、SOQL に工事準備完了日の条件を足します。
+対象になるのは、作成日が 30 日以内（`SALESFORCE.TASK_CREATED_DAYS`）のタスクだけです。
+先に dry-run の CSV で件数と中身を確かめてください。
 
 # 検証
 

@@ -10,6 +10,7 @@ from typing import Any
 import openpyxl
 import pytest
 from comken.core.config import Config
+from comken.core.dates import today
 from comken.exceptions import ComkenError, SalesforceError, SalesforceRequestError
 from comken.runtime import is_dry_run
 from openpyxl.utils import get_column_letter
@@ -57,6 +58,9 @@ class FakeSalesforce:
             done = re.search(rf"AND {Task2.STATUS} NOT IN \((.+?)\)", soql)
             if done and f"'{task[Task2.STATUS]}'" in done[1].split(", "):
                 continue
+            created = re.search(rf"AND {Task2.CREATED_DATE} = LAST_N_DAYS:(\d+)\n", soql)
+            if created and task[Task2.CREATED_DATE][:10] < _days_ago(int(created[1])):
+                continue
             # SELECT に書いていない項目は返らない（書き忘れをテストで見つけるため）
             yield {field: value for field, value in task.items() if field in select}
 
@@ -69,8 +73,15 @@ class FakeSalesforce:
         next(task for task in self.tasks if task["Id"] == record_id).update(data)
 
 
+def _days_ago(days: int) -> str:
+    return (today() - dt.timedelta(days=days)).isoformat()
+
+
 def _task(
-    task_id: str, subject: str = BEFORE_SUBJECT, ready_date: str = "2026-12-05"
+    task_id: str,
+    subject: str = BEFORE_SUBJECT,
+    ready_date: str = "2026-12-05",
+    created_days_ago: int = 0,
 ) -> dict[str, Any]:
     return {
         "Id": task_id,
@@ -79,6 +90,7 @@ def _task(
         Task2.SUBJECT: subject,
         Task2.BODY: "元の本文\n2 行目",
         Task2.STATUS: "未着手",
+        Task2.CREATED_DATE: _days_ago(created_days_ago) + "T03:00:00.000Z",
         "OwnerId": "前の人",
     }
 
@@ -167,6 +179,16 @@ def test_done_task_is_ignored(setup):
         AFTER_SUBJECT,
         AFTER_SUBJECT,
     ]
+
+
+def test_only_recently_created_task_is_changed(setup):
+    """作成日が TASK_CREATED_DAYS 日前まで（その日を含む）のタスクだけを変える。"""
+    tasks = [_task("T1", created_days_ago=10), _task("T2", created_days_ago=11)]
+    salesforce = setup(*tasks, replace={"TASK_CREATED_DAYS = 30": "TASK_CREATED_DAYS = 10"})
+
+    main_module.main(["switch"])
+
+    assert [task[Task2.SUBJECT] for task in salesforce.tasks] == [AFTER_SUBJECT, BEFORE_SUBJECT]
 
 
 def test_second_run_does_not_change_again(setup):
@@ -332,20 +354,22 @@ class TestReadFromExcel:
             _task("T5", subject=AFTER_SUBJECT),
             _task("T7", subject="◼︎先行アポ 日程調整依頼(STB)"),
             _task("T6") | {Task2.STATUS: "完了"},
+            _task("T8", created_days_ago=30),
+            _task("T9", created_days_ago=31),
         )
 
         assert main_module.main(["switch"]) == 0
 
         assert salesforce.sandbox is None  # Salesforce には繋がない
         rows = _read_csv(tmp_path / "output", "取り込む本タスク")
-        assert [row["Id"] for row in rows] == ["T1", "T2"]
+        assert [row["Id"] for row in rows] == ["T1", "T2", "T8"]
         assert rows[0][Task2.SUBJECT] == AFTER_SUBJECT
         assert set(rows[0]) == {"Id", Task2.SUBJECT, Task2.BODY}
         assert ["2026/12/05" in rows[0][Task2.BODY], "2026/12/06" in rows[1][Task2.BODY]] == [
             True
         ] * 2
         result = _read_csv(tmp_path / "output")
-        assert [row["結果"] for row in result] == [Outcome.NOT_SENT] * 2
+        assert [row["結果"] for row in result] == [Outcome.NOT_SENT] * 3
         assert result[0]["前の件名"] == BEFORE_SUBJECT
 
     def test_missing_column_stops(self, setup, tmp_path):
