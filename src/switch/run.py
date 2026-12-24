@@ -1,6 +1,6 @@
 """工事準備完了日が入った日程調整依頼タスクを、本タスクに切り替える。全体の流れ。
 
-0. 止まる原因（出力先・Salesforce へのログイン）を、先に確かめる
+0. 止まる原因（出力先・その日の CSV を上書きできるか・Salesforce へのログイン）を、先に確かめる
 1. 工事準備完了日が入っていて、まだ切り替えていないタスクを Salesforce から取る
 2. 件名・本文・状況・プライオリティを 1 件ずつ書き換える
 3. 結果ごとの件数をログに出し、全部のタスクの結果と変える前の中身を CSV に書く
@@ -17,11 +17,17 @@ from comken.runtime import is_dry_run
 from comken.toolbox.salesforce.client import SalesforceBase
 from comken.toolbox.salesforce.sites import Solution
 
-from src.result import Outcome, report, report_on_error
+from src.result import Outcome, check_writable, report, report_on_error
 from src.salesforce import Task2
 from src.switch.excel_source import read_ready_tasks
 from src.switch.main_task import build_changes, find_ready_tasks
-from src.switch.result_list import Switch, write_import_list, write_result_list
+from src.switch.result_list import (
+    IMPORT_NAME,
+    RESULT_NAME,
+    Switch,
+    write_import_list,
+    write_result_list,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +42,10 @@ def run() -> list[Switch]:
     # ── 0. 止まる原因は、タスクを変える前に確かめる ──
     # 出力先は最後に使うので、先に作っておく（作れない場所なら、ここで止まる）
     config.RESULT.OUTPUT_FOLDER.mkdir(parents=True, exist_ok=True)
+    # その日の CSV を Excel で開いたままだと、タスクを変えた後に前の値を書けないので、先に止まる
+    check_writable(config.RESULT.OUTPUT_FOLDER, RESULT_NAME)
     if config.SALESFORCE.READ_FROM_EXCEL:
+        check_writable(config.RESULT.OUTPUT_FOLDER, IMPORT_NAME, mark_dry_run=False)
         # 本番の API がまだ使えない間: Salesforce に繋がず、Excel から読む
         tasks = read_ready_tasks(config.SALESFORCE.EXCEL_PATH)
         result = [Switch(task, build_changes(task)) for task in tasks]

@@ -23,15 +23,16 @@ import src.create.run as run_module
 import src.result as result_module
 from src.create.access import COL_TV_NEED, LEAD_DAYS_MASTER, OLD_KEY, OWNER_MASTER
 from src.create.decide import OUTCOMES, Status
-from src.create.result_list import Judgement
+from src.create.result_list import RESULT_NAME, Judgement
 from src.create.run import run
-from src.result import Outcome
+from src.result import Outcome, csv_path
 from src.salesforce import Contact, Task2
 from tests.fakes import (
     RECEIPT_QUERY,
     FakeAccess,
     FakeSalesforce,
     contractor_master,
+    opened_in_excel,
     task,
     write_config,
     write_salesforce_excel,
@@ -720,6 +721,21 @@ class TestStopsBeforeReadingAccess:
             raise AssertionError("止まる原因があるのに Access を開いた")
 
         monkeypatch.setattr(run_module, "AccessDatabase", fail)
+
+    def test_open_result_csv_stops_first(self, setup, monkeypatch) -> None:
+        """その日の結果の CSV を Excel で開いていたら、タスクを作る前に止まる。"""
+        self._access_must_not_open(monkeypatch)
+        folder = run_module.config.RESULT.OUTPUT_FOLDER
+        folder.mkdir(parents=True, exist_ok=True)
+        path = csv_path(folder, RESULT_NAME)
+        path.write_text("前の回", encoding="utf-8")
+        salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
+        monkeypatch.setattr(run_module, "Solution", lambda **_: salesforce)
+
+        with opened_in_excel(path), pytest.raises(ComkenError, match="閉じて"):
+            run()
+        assert salesforce.inserted == []
+        assert path.read_text(encoding="utf-8") == "前の回"
 
     def test_salesforce_login_failure_stops_first(self, setup, monkeypatch) -> None:
         self._access_must_not_open(monkeypatch)

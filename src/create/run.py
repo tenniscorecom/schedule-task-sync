@@ -1,6 +1,7 @@
 """案件に日程調整依頼タスク（タスク2）が無ければ作る。全体の流れ。
 
-0. 止まる原因（出力先・Excel の中身・Salesforce へのログイン）を、先にまとめて確かめる
+0. 止まる原因（出力先・その日の CSV を上書きできるか・Excel の中身・Salesforce へのログイン）を、
+   先にまとめて確かめる
 1. Access から案件とマスタを読み、全部の案件を「未判定」として結果に並べる
    （光テレビも要る行は、回線工事と光テレビの 2 件になる）
 2. 案件 500 件ずつ、そのタスクとコンタクトを Salesforce から取り、案件ごとに判定する
@@ -32,8 +33,14 @@ from src.create.decide import Status, Subjects, decide
 from src.create.excel_source import ExcelSource
 from src.create.find_tasks import Task, find_contacts, find_tasks
 from src.create.new_task import MissingMasterError, build_task
-from src.create.result_list import Judgement, write_import_list, write_result_list
-from src.result import Outcome, report, report_on_error
+from src.create.result_list import (
+    IMPORT_NAME,
+    RESULT_NAME,
+    Judgement,
+    write_import_list,
+    write_result_list,
+)
+from src.result import Outcome, check_writable, report, report_on_error
 from src.salesforce import Task2
 
 logger = logging.getLogger(__name__)
@@ -56,7 +63,7 @@ OUTCOME_ORDER = [
 def run() -> list[Judgement]:
     """案件とタスクを突き合わせ、足りないタスクを作り、案件ごとの判定を返す。"""
     # ── 0. 止まる原因は、Access を読む前にまとめて確かめる ──
-    # （出力先・Excel の中身・Salesforce へのログイン。途中で止まると読み直しになる）
+    # （出力先・CSV・Excel の中身・Salesforce へのログイン。途中で止まると読み直しになる）
     subjects = Subjects(
         schedule=config.SUBJECT.SCHEDULE,
         words={LINE_WORK: config.SUBJECT.LINE, TV_WORK: config.SUBJECT.TV},
@@ -68,6 +75,10 @@ def run() -> list[Judgement]:
     created_days = config.SALESFORCE.TASK_CREATED_DAYS
     # 出力先は最後に使うので、先に作っておく（作れない場所なら、ここで止まる）
     config.RESULT.OUTPUT_FOLDER.mkdir(parents=True, exist_ok=True)
+    # その日の CSV を Excel で開いたままだと、タスクを作った後に結果を書けないので、先に止まる
+    check_writable(config.RESULT.OUTPUT_FOLDER, RESULT_NAME)
+    if config.SALESFORCE.READ_FROM_EXCEL:
+        check_writable(config.RESULT.OUTPUT_FOLDER, IMPORT_NAME, mark_dry_run=False)
     with ExitStack() as stack:
         salesforce: SalesforceBase | None = None
         if config.SALESFORCE.READ_FROM_EXCEL:

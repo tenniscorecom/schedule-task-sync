@@ -8,7 +8,8 @@ from comken.core.table import Table
 from comken.exceptions import ComkenError
 from comken.runtime import dry_run
 
-from src.result import cell_date, read_table, write_csv
+from src.result import cell_date, check_writable, csv_path, read_table, write_csv
+from tests.fakes import opened_in_excel
 
 
 class _Excel:
@@ -113,3 +114,39 @@ def test_write_csv_says_close_when_file_is_open(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(Path, "unlink", locked)
     with pytest.raises(ComkenError, match="閉じて"):
         write_csv([{"列": "値"}], tmp_path, "結果")
+
+
+def test_write_csv_stops_when_opened_in_excel(tmp_path) -> None:
+    path = write_csv([{"列": "前の回"}], tmp_path, "結果")
+
+    with opened_in_excel(path), pytest.raises(ComkenError, match="閉じて"):
+        write_csv([{"列": "値"}], tmp_path, "結果")
+
+
+def test_check_writable_stops_when_opened_in_excel(tmp_path) -> None:
+    """Salesforce を変える前に、その日の CSV を上書きできないと分かって止まる。"""
+    path = write_csv([{"列": "前の回"}], tmp_path, "結果")
+
+    with opened_in_excel(path), pytest.raises(ComkenError, match="閉じて"):
+        check_writable(tmp_path, "結果")
+
+
+def test_check_writable_changes_nothing(tmp_path) -> None:
+    """確かめるだけで、前の回のファイルも消さず、無いファイルも作らない。"""
+    path = write_csv([{"列": "前の回"}], tmp_path, "結果")
+    before = path.read_bytes()
+
+    check_writable(tmp_path, "結果")
+    check_writable(tmp_path, "ほかの結果")
+
+    assert path.read_bytes() == before
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_check_writable_looks_at_dry_run_name(tmp_path) -> None:
+    """dry-run の間は、dry-run の名前のファイルを確かめる（本番の結果を開いていても止まらない）。"""
+    path = write_csv([{"列": "本番"}], tmp_path, "結果")
+
+    with opened_in_excel(path), dry_run(True):
+        check_writable(tmp_path, "結果")
+        assert csv_path(tmp_path, "結果").name.endswith("_dry-run.csv")

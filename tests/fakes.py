@@ -7,9 +7,11 @@
 import datetime as dt
 import re
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, ClassVar
 
+import win32file
 from comken.core.config import Config
 from comken.core.dates import today
 from comken.core.table import Table
@@ -335,3 +337,21 @@ def write_salesforce_excel(
         sheet.add_table(ExcelTable(displayName=name, ref=f"A1:{last}"))
     book.save(path)
     return path
+
+
+@contextmanager
+def opened_in_excel(path: Path) -> Iterator[None]:
+    """Excel で開いているときと同じく、ほかからの書き込みと削除を拒む形でファイルを開いておく。"""
+    handle = win32file.CreateFile(
+        str(path),
+        win32file.GENERIC_READ,
+        win32file.FILE_SHARE_READ,  # 読むのは許し、書き込み・削除は許さない
+        None,
+        win32file.OPEN_EXISTING,
+        0,
+        None,
+    )
+    try:
+        yield
+    finally:
+        handle.Close()

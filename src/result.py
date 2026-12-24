@@ -1,7 +1,8 @@
 """タスク作成（src/create）と本アポ切替（src/switch）で共通の、結果のまとめ方と Excel の読み方。
 
 - 結果の CSV の「結果」列の値（``Outcome``）と、件数のログ（``report``）
-- 日付入りの名前で CSV を書く（``write_csv``。同じ日は上書き。dry-run でも書く）
+- 日付入りの名前で CSV を書く（``write_csv``。同じ日は上書き。dry-run でも書く）と、
+  Salesforce を変える前に、その CSV を上書きできるかを確かめる（``check_writable``）
 - API が使えない間に、書き出した Excel のテーブルを読む（``read_table``・``cell_date``）
 """
 
@@ -74,32 +75,60 @@ def report_on_error[T: HasOutcome](
         logger.exception("止まった時点の結果を CSV に書けませんでした（止まった原因は次のエラー）")
 
 
+def csv_path(folder: Path, name: str, *, mark_dry_run: bool = True) -> Path:
+    """``write_csv`` が書くファイル。``{name}_{日付}.csv``（例: タスク作成結果_20261224.csv）。
+
+    ``mark_dry_run`` なら、dry-run の結果だとファイル名だけで分かるよう、名前の最後に
+    ``_dry-run`` を付ける（本番の結果を dry-run で上書きしない）。
+    """
+    suffix = "_dry-run" if mark_dry_run and is_dry_run() else ""
+    return folder / f"{name}_{today():%Y%m%d}{suffix}.csv"
+
+
+def check_writable(folder: Path, name: str, *, mark_dry_run: bool = True) -> None:
+    """その日の CSV を上書きできるかを確かめる。ファイルは変えない。
+
+    CSV は Salesforce を変えた後に書くので、Excel で開いたままだと、タスクは変わったのに
+    結果（本アポ切替なら元に戻すための前の値）が残らない。そうならないよう、変える前に呼ぶ。
+    """
+    path = csv_path(folder, name, mark_dry_run=mark_dry_run)
+    if not path.exists():
+        return
+    try:
+        # 中身を変えずに、書き込み用に開けるかだけを見る（Excel で開いていると開けない）
+        with path.open("r+b"):
+            pass
+    except PermissionError:
+        raise _locked_error(path) from None
+
+
 def write_csv(
     rows: list[dict[str, Any]], folder: Path, name: str, *, mark_dry_run: bool = True
 ) -> Path | None:
-    """``{name}_{日付}.csv``（例: タスク作成結果_20261224.csv）に書き、書いたファイルを返す。
+    """``csv_path`` のファイルに書き、書いたファイルを返す。
 
     同じ日にもう一度動かしたら、その日のファイルを上書きする（その日の最後の結果だけが残る）。
     行が 0 件なら書かず、その日の前の回のファイルも消す（取り込み用を二重に取り込まないため）。
-    ``mark_dry_run`` なら、dry-run の結果だとファイル名だけで分かるよう、名前の最後に
-    ``_dry-run`` を付ける（本番の結果を dry-run で上書きしない）。
     どれも送る前に中身を確かめるための CSV なので、dry-run でも書く。
     """
-    suffix = "_dry-run" if mark_dry_run and is_dry_run() else ""
-    path = folder / f"{name}_{today():%Y%m%d}{suffix}.csv"
+    path = csv_path(folder, name, mark_dry_run=mark_dry_run)
     # 前の回の列と今回の列が違っても書けるよう、足し直さずに消してから書く
     try:
         path.unlink(missing_ok=True)
     except PermissionError:
-        raise ComkenError(
-            f"同じ日の CSV を上書きできません: {path}\n"
-            "対処: Excel などで開いていたら閉じて、もう一度動かしてください。"
-        ) from None
+        raise _locked_error(path) from None
     if not rows:
         return None
     with dry_run(False), CSV(path) as csv:
         csv.replace(rows)
     return path
+
+
+def _locked_error(path: Path) -> ComkenError:
+    return ComkenError(
+        f"同じ日の CSV を上書きできません: {path}\n"
+        "対処: Excel などで開いていたら閉じて、もう一度動かしてください。"
+    )
 
 
 def read_table(

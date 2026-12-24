@@ -10,6 +10,10 @@ from typing import Any
 from src.result import Outcome, write_csv
 from src.salesforce import Task2
 
+# 書く CSV の名前（日付の前の部分）
+RESULT_NAME = "本タスク切替結果"
+IMPORT_NAME = "取り込む本タスク"
+
 # 「前の○○」「後の○○」の列に出す名前。ここに無い項目は API 名のまま出る
 FIELD_NAMES = {
     Task2.SUBJECT: "件名",
@@ -50,7 +54,7 @@ def write_result_list(result: list[Switch], folder: Path) -> Path | None:
             line[f"前の{name}"] = row.task.get(field, "（SELECT に無いので不明）")
             line[f"後の{name}"] = value
         rows.append(line)
-    return write_csv(rows, folder, "本タスク切替結果")
+    return write_csv(rows, folder, RESULT_NAME)
 
 
 def write_import_list(result: list[Switch], folder: Path) -> Path | None:
@@ -59,4 +63,4 @@ def write_import_list(result: list[Switch], folder: Path) -> Path | None:
     見出しは API 名。Id が同じタスクを上書きする形で取り込む。対象が 0 件なら書かない。
     """
     rows = [{"Id": row.task["Id"], **row.changes} for row in result]
-    return write_csv(rows, folder, "取り込む本タスク", mark_dry_run=False)
+    return write_csv(rows, folder, IMPORT_NAME, mark_dry_run=False)

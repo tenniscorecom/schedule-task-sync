@@ -23,6 +23,7 @@ import src.switch.run as run_module
 from src.create.decide import Subjects
 from src.result import Outcome
 from src.salesforce import Task2
+from tests.fakes import opened_in_excel
 
 BEFORE_SUBJECT = "◼︎先行アポ 日程調整依頼(回線_ホーム)"
 AFTER_SUBJECT = "◼︎本アポ 日程調整依頼(回線_ホーム)"
@@ -359,6 +360,23 @@ def test_no_answer_stops_but_writes_csv(setup, tmp_path, error):
         Outcome.UNKNOWN,
         Outcome.NOT_SENT,
     ]
+
+
+def test_open_result_csv_stops_before_changing(setup, tmp_path):
+    """その日の結果の CSV を Excel で開いていたら、タスクを変える前に止まる。
+
+    変えた後に CSV を書けないと、元に戻すための前の値が残らないため。
+    """
+    salesforce = setup(_task("T1"))
+    folder = tmp_path / "output"
+    folder.mkdir()
+    path = folder / f"本タスク切替結果_{today():%Y%m%d}.csv"
+    path.write_text("前の回", encoding="utf-8")
+
+    with opened_in_excel(path), pytest.raises(ComkenError, match="閉じて"):
+        main_module.main(["switch"])
+    assert salesforce.tasks[0][Task2.SUBJECT] == _task("T1")[Task2.SUBJECT]
+    assert path.read_text(encoding="utf-8") == "前の回"
 
 
 def test_csv_failure_does_not_hide_first_error(setup, monkeypatch):
