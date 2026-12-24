@@ -23,6 +23,7 @@ TASK_FIELDS = [
     Task2.SUBJECT,
     Task2.BODY,
     Task2.STATUS,
+    Task2.PRIORITY,
     Task2.APPOINT_STATUS,
     Task2.LINE_STATUS,
 ]
@@ -80,12 +81,15 @@ NEW_BODY = """
 工事の準備が完了しました（工事準備完了日: {工事準備完了日}）。
 工事日の調整をお願いします。
 """
+# 状況・プライオリティ（今の値が何でも、この値にする）
+NEW_STATUS = "未着手"
+NEW_PRIORITY = "至急"
 
 
 def build_changes(task: dict[str, Any]) -> dict[str, Any]:
     """左が変える項目、右が入れる値。ここに無い項目は変わらない。
 
-    - 変える項目を増やす: 1 行足す（例: Task2.STATUS: "未着手",）。変える前の値も結果の CSV に
+    - 変える項目を増やす: 1 行足す（例: Task2.APPOINT_STATUS: "アポ未",）。変える前の値も CSV に
       残せるよう、同じ項目を上の TASK_FIELDS にも足す
     """
     # 件名は言葉を置き換える。
@@ -99,4 +103,6 @@ def build_changes(task: dict[str, Any]) -> dict[str, Any]:
     return {
         Task2.SUBJECT: subject,
         Task2.BODY: body,
+        Task2.STATUS: NEW_STATUS,
+        Task2.PRIORITY: NEW_PRIORITY,
     }

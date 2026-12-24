@@ -32,8 +32,8 @@ class Task2:
     # ラインステータス（本アポ切替が対象をしぼるのに使う）。仮の名前なので、社内で直す。
     # 取引先責任者の項目なら、READY_DATE と同じく「Contact__r.項目の API 名」と書く
     LINE_STATUS = "LineStatus__c"
-    # ── タスク作成が、作るタスクだけに入れる項目 ──
     PRIORITY = "Priority__c"  # プライオリティ
+    # ── タスク作成が、作るタスクだけに入れる項目 ──
     WORK_CONTENTS = "WorkContents__c"  # 作業内容
     RECORD_TYPE_ID = "RecordTypeId"  # レコードタイプ
     # API が使えない間に読む Excel の、テーブル名（「テーブル デザイン」で付ける名前）

@@ -11,7 +11,12 @@ from src.result import Outcome, write_csv
 from src.salesforce import Task2
 
 # 「前の○○」「後の○○」の列に出す名前。ここに無い項目は API 名のまま出る
-FIELD_NAMES = {Task2.SUBJECT: "件名", Task2.BODY: "本文"}
+FIELD_NAMES = {
+    Task2.SUBJECT: "件名",
+    Task2.BODY: "本文",
+    Task2.STATUS: "状況",
+    Task2.PRIORITY: "プライオリティ",
+}
 
 
 @dataclass

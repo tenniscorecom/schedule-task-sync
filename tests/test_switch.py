@@ -97,7 +97,8 @@ def _task(
         Task2.READY_DATE: ready_date,
         Task2.SUBJECT: subject,
         Task2.BODY: "元の本文\n2 行目",
-        Task2.STATUS: "未着手",
+        Task2.STATUS: "対応中",
+        Task2.PRIORITY: "中",
         Task2.APPOINT_STATUS: "アポ未",
         Task2.LINE_STATUS: "対象",
         Task2.CREATED_DATE: _days_ago(created_days_ago) + "T03:00:00.000Z",
@@ -145,8 +146,8 @@ def setup(tmp_path, monkeypatch) -> Callable[..., FakeSalesforce]:
     return _setup
 
 
-def test_changes_subject_and_body(setup, tmp_path):
-    """件名・本文を変え、変える前の中身を CSV に残す。所有者は元の人のまま。"""
+def test_changes_task_and_keeps_old_values(setup, tmp_path):
+    """件名・本文・状況・プライオリティを変え、前の中身を CSV に残す。所有者は元の人のまま。"""
     salesforce = setup(_task("T1"))
 
     assert main_module.main(["switch"]) == 0
@@ -158,12 +159,14 @@ def test_changes_subject_and_body(setup, tmp_path):
         "元の本文\n2 行目\n"
         "工事の準備が完了しました（工事準備完了日: 2026/12/05）。\n工事日の調整をお願いします。"
     )
+    assert (changed[Task2.STATUS], changed[Task2.PRIORITY]) == ("未着手", "至急")
     assert changed["OwnerId"] == "前の人"
     (row,) = _read_csv(tmp_path / "output")
     assert row["結果"] == Outcome.SUCCEEDED
     assert row["連携キー"] == "012345678901"
     assert row["前の件名"] == BEFORE_SUBJECT
     assert row["前の本文"].splitlines() == ["元の本文", "2 行目"]
+    assert (row["前の状況"], row["前のプライオリティ"]) == ("対応中", "中")
     assert row["後の件名"] == changed[Task2.SUBJECT]
 
 
@@ -292,15 +295,15 @@ def test_added_field_appears_in_csv(setup, tmp_path, monkeypatch):
     salesforce = setup(_task("T1"))
     original = main_task_module.build_changes
     monkeypatch.setattr(
-        run_module, "build_changes", lambda task: {**original(task), "Priority__c": "至急"}
+        run_module, "build_changes", lambda task: {**original(task), "Memo__c": "至急"}
     )
 
     main_module.main(["switch"])
 
-    assert salesforce.tasks[0]["Priority__c"] == "至急"
+    assert salesforce.tasks[0]["Memo__c"] == "至急"
     (row,) = _read_csv(tmp_path / "output")
-    assert row["後のPriority__c"] == "至急"
-    assert "SELECT に無い" in row["前のPriority__c"]
+    assert row["後のMemo__c"] == "至急"
+    assert "SELECT に無い" in row["前のMemo__c"]
 
 
 def test_dry_run_only_writes_csv(setup, tmp_path):
@@ -411,7 +414,13 @@ class TestReadFromExcel:
         rows = _read_csv(tmp_path / "output", "取り込む本タスク")
         assert [row["Id"] for row in rows] == ["T1", "T2", "T8"]
         assert rows[0][Task2.SUBJECT] == AFTER_SUBJECT
-        assert set(rows[0]) == {"Id", Task2.SUBJECT, Task2.BODY}
+        assert set(rows[0]) == {
+            "Id",
+            Task2.SUBJECT,
+            Task2.BODY,
+            Task2.STATUS,
+            Task2.PRIORITY,
+        }
         assert ["2026/12/05" in rows[0][Task2.BODY], "2026/12/06" in rows[1][Task2.BODY]] == [
             True
         ] * 2
