@@ -21,24 +21,33 @@ TASK_FIELDS = ["Id", Task2.LINK_KEY, Task2.READY_DATE, Task2.SUBJECT, Task2.BODY
 DONE_STATUSES = ["完了", "取り下げ"]
 
 
+def target_subjects() -> list[str]:
+    """対象にする件名（回線工事と光テレビ）。タスク作成と同じ [SUBJECT] NEW で組み立てる。"""
+    words = config.SUBJECT
+    return [words.NEW.format(日程調整=words.SCHEDULE, 工事=work) for work in (words.LINE, words.TV)]
+
+
 def find_ready_tasks(salesforce: SalesforceBase) -> list[dict[str, Any]]:
     """対象のタスクを取る。1 件は {API 名: 値} の辞書で、そのまま build_changes に渡る。
 
     見るのは、作成日が config.ini の [SALESFORCE] TASK_CREATED_DAYS 日前から今日までのタスクだけ。
+
+    BEFORE の言葉（先行アポ）も条件に入れるのは、NEW に BEFORE が無いと、件名が変わらないまま
+    実行のたびに本文だけが追記されるため。
 
     - 使う項目を増やす: 上の TASK_FIELDS に足す
     - 対象の条件を増やす: AND の行を足す。例:
         AND {Task2.READY_DATE} >= 2026-12-01     … この日以降だけ（日付に引用符は付けない）
         AND {Task2.READY_DATE} = LAST_N_DAYS:30  … 30 日前から今日まで
     """
+    line_subject, tv_subject = target_subjects()
     return list(
         salesforce.query_rows(f"""
 SELECT {", ".join(TASK_FIELDS)}
 FROM {Task2.OBJECT}
 WHERE {Task2.READY_DATE} != null
-AND {Task2.SUBJECT} LIKE '%{config.SUBJECT.SCHEDULE}%'
+AND ({Task2.SUBJECT} LIKE '%{line_subject}%' OR {Task2.SUBJECT} LIKE '%{tv_subject}%')
 AND {Task2.SUBJECT} LIKE '%{config.SUBJECT.BEFORE}%'
-AND ({Task2.SUBJECT} LIKE '%{config.SUBJECT.LINE}%' OR {Task2.SUBJECT} LIKE '%{config.SUBJECT.TV}%')
 AND {Task2.STATUS} NOT IN ({soql_list(DONE_STATUSES)})
 AND {Task2.CREATED_DATE} = LAST_N_DAYS:{config.SALESFORCE.TASK_CREATED_DAYS}
 ORDER BY {Task2.READY_DATE}, Id

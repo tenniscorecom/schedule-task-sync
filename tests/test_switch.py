@@ -20,6 +20,7 @@ import main as main_module
 import src.switch.excel_source as excel_source_module
 import src.switch.main_task as main_task_module
 import src.switch.run as run_module
+from src.create.decide import Subjects
 from src.result import Outcome
 from src.salesforce import Task2
 
@@ -200,12 +201,13 @@ def test_second_run_does_not_change_again(setup):
 
 
 def test_only_subject_with_before_word_is_changed(setup):
-    """工事の名前などは残して言葉だけ置き換える。先行アポでないタスクは触らない。"""
+    """工事の名前などは残して言葉だけ置き換える。NEW の形でない件名は触らない。"""
     salesforce = setup(
         _task("T1", subject="◼︎先行アポ 日程調整依頼(光TV)"),
         _task("T2", subject="日程調整依頼(光TV)"),
         _task("T3", subject="◼︎先行アポ 請求の確認(光TV)"),
         _task("T4", subject="◼︎先行アポ 日程調整依頼(STB)"),
+        _task("T5", subject="先行アポ 光TV 日程調整依頼"),
     )
 
     main_module.main(["switch"])
@@ -215,6 +217,7 @@ def test_only_subject_with_before_word_is_changed(setup):
         "日程調整依頼(光TV)",
         "◼︎先行アポ 請求の確認(光TV)",
         "◼︎先行アポ 日程調整依頼(STB)",
+        "先行アポ 光TV 日程調整依頼",
     ]
 
 
@@ -226,12 +229,25 @@ def test_subject_words_come_from_config(setup):
             "BEFORE = 先行アポ": "BEFORE = 仮",
             "AFTER = 本アポ": "AFTER = 確定",
             "LINE = 回線_ホーム": "LINE = 電話",
+            "NEW = ◼︎先行アポ {日程調整}({工事})": "NEW = 【仮】{日程調整} {工事}",
         },
     )
 
     main_module.main(["switch"])
 
     assert salesforce.tasks[0][Task2.SUBJECT] == "【確定】アポ依頼 電話"
+
+
+def test_new_without_before_word_changes_nothing(setup):
+    """NEW に BEFORE が無ければ対象にしない（件名が変わらず、本文だけが毎回増えるため）。"""
+    salesforce = setup(
+        _task("T1", subject="日程調整依頼(光TV)"),
+        replace={"NEW = ◼︎先行アポ {日程調整}({工事})": "NEW = {日程調整}({工事})"},
+    )
+
+    main_module.main(["switch"])
+
+    assert salesforce.tasks[0][Task2.BODY] == "元の本文\n2 行目"
 
 
 def test_empty_body_has_no_blank_line(setup):
@@ -392,7 +408,8 @@ def test_subject_made_by_task_creation_is_switched(setup, work):
     """config.ini.example のとおりなら、タスク作成が作った件名は、そのまま切り替えの対象になる。"""
     setup()
     words = run_module.config.SUBJECT
-    subject = words.NEW.format(日程調整=words.SCHEDULE, 工事=getattr(words, work))
+    subjects = Subjects(words.SCHEDULE, {work: getattr(words, work)}, words.CONSULT, words.NEW)
+    subject = subjects.new_subject(work)
     salesforce = setup(_task("T1", subject=subject))
 
     main_module.main(["switch"])
