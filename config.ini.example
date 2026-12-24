@@ -28,7 +28,7 @@ TASK_CREATED_DAYS = 30
 ; 案件とマスタが入っている Access（例: C:\作業\受付.accdb）
 DATABASE_PATH = ./受付.accdb
 ; 案件を読む Access のパススルークエリの名前
-RECEIPT_QUERY = Q_受付
+RECEIPT_QUERY = QP_受付
 
 [RESULT]
 ; 結果の CSV を書くフォルダ（無ければ作る）

@@ -33,7 +33,7 @@ from src.create.access import (
 from src.salesforce import Contact, Task2
 
 # テスト用の config.ini に書く、案件のクエリ名
-RECEIPT_QUERY = "Q_受付"
+RECEIPT_QUERY = "QP_受付"
 
 # config.ini.example と同じ件名の言葉（write_config で書く値）
 SUBJECT = "日程調整依頼"

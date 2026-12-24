@@ -39,7 +39,7 @@ TV_NEEDED = "要"
 # ━━ 案件のパススルークエリの列 ━━
 COL_RECEIPT_NO = "受付番号"
 COL_CUSTOMER_ID = "お客様ID"
-# M_工事委託会社 と M_作業会社 は、どちらもこの列の値で引く
+# T_工事委託会社 と T_作業会社 は、どちらもこの列の値で引く
 COL_CONTRACTOR = "工事委託会社"
 COL_TEAM = "施工班"
 COL_ROUTE = "ルート局"
@@ -55,12 +55,12 @@ class Master(NamedTuple):
     value: str
 
 
-LEAD_DAYS_MASTER = Master("M_工事委託会社", key="工事委託会社", value="日数")
+LEAD_DAYS_MASTER = Master("T_工事委託会社", key="工事委託会社", value="日数")
 # 「有効」列は Access の Yes/No 型。True なら有効、False と空欄は無効（下の is_enabled）
-ENABLED_MASTER = Master("M_工事委託会社", key="工事委託会社", value="有効")
-WORK_COMPANY_MASTER = Master("M_作業会社", key="作業会社", value="SalesforceID")
-OWNER_MASTER = Master("M_所有者", key="施工班", value="SalesforceID")
-TEAM_MASTER = Master("M_ルート局", key="ルート局", value="施工班")
+ENABLED_MASTER = Master("T_工事委託会社", key="工事委託会社", value="有効")
+WORK_COMPANY_MASTER = Master("T_作業会社", key="作業会社", value="SalesforceID")
+OWNER_MASTER = Master("T_所有者", key="施工班", value="SalesforceID")
+TEAM_MASTER = Master("T_ルート局", key="ルート局", value="施工班")
 
 
 @dataclass(frozen=True)
