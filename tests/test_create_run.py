@@ -48,7 +48,8 @@ def job(
         "受付番号": receipt_no,
         "お客様ID": customer_id,
         "工事委託会社": "委託A",
-        "施工班": team,
+        "施工担当班": team,
+        "管轄支店": "支店1",
         "ルート局": route,
         COL_TV_NEED: "否",  # 回線工事だけ
     } | columns
@@ -414,11 +415,11 @@ class TestCreateTask:
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
         setup([job("0123456789", "C1", team="", route="局1")], salesforce)
 
-        assert salesforce.inserted[0][1][Task2.OWNER_ID] == "USER1"
+        assert salesforce.inserted[0][1][Task2.WORK_COMPANY] == "WC1"
 
     def test_blank_value_in_master_is_not_created(self, setup) -> None:
         """マスタの行はあっても ID が空なら、空の所有者で作らず「マスタに無い」にする。"""
-        FakeAccess.set_master(OWNER_MASTER, {"班1": ""})
+        FakeAccess.set_master(OWNER_MASTER, {"支店1": ""})
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
         result = setup([job("0123456789", "C1")], salesforce)
 
@@ -426,12 +427,12 @@ class TestCreateTask:
         assert salesforce.inserted == []
 
     def test_value_missing_from_master_is_not_created(self, setup) -> None:
-        FakeAccess.set_master(OWNER_MASTER, {"班2": "USER2"})
+        FakeAccess.set_master(OWNER_MASTER, {"支店2": "USER2"})
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
         result = setup([job("0123456789", "C1")], salesforce)
 
         assert result[0].status == Status.NO_MASTER
-        assert "施工班「班1」" in result[0].reason
+        assert "管轄支店「支店1」" in result[0].reason
         assert salesforce.inserted == []
 
     def test_lead_days_from_master(self, setup) -> None:

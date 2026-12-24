@@ -83,6 +83,7 @@ def test_result_file_name_shows_dry_run(tmp_path, dry_run_on) -> None:
         customer_id="C1",
         contractor="委託A",
         team="班A",
+        branch="支店A",
     )
     with dry_run(dry_run_on):
         path = write_result_list([Judgement(job, Status.TO_CREATE)], tmp_path)

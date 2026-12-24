@@ -34,14 +34,15 @@ def _row(**columns: object) -> dict[str, object]:
         "受付番号": "0123456789",
         "お客様ID": "C1",
         "工事委託会社": "委託A",
-        "施工班": "",
+        "施工担当班": "",
+        "管轄支店": "支店1",
         "ルート局": "",
         "光テレビ要否": "否",
     } | columns
 
 
 def test_team_in_job_wins_over_route() -> None:
-    (job,) = _jobs([_row(施工班="班9", ルート局="局1")])
+    (job,) = _jobs([_row(施工担当班="班9", ルート局="局1")])
 
     assert job.team == "班9"
 
@@ -79,10 +80,10 @@ def test_duplicate_key_in_master_stops() -> None:
 def test_first_row_is_used_when_work_company_is_duplicated() -> None:
     """作業会社だけは重複しても止まらず、最初の行の ID を使う。"""
     FakeAccess.reset(Table([], []))
-    # そろえると同じ会社
-    FakeAccess.set_master(WORK_COMPANY_MASTER, {"委託A": "ID1", " 委託A ": "ID2"})
+    # そろえると同じ値
+    FakeAccess.set_master(WORK_COMPANY_MASTER, {"班1": "ID1", " 班1 ": "ID2"})
 
-    assert read_masters(_access()).work_company_ids == {"委託A": "ID1"}
+    assert read_masters(_access()).work_company_ids == {"班1": "ID1"}
 
 
 @pytest.mark.parametrize(

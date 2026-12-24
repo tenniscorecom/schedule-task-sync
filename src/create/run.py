@@ -151,7 +151,7 @@ def judge(
     try:
         record = build_task(job, decision.contact_id, masters, subjects, body_extra)
     except MissingMasterError as error:
-        # 会社や施工班がマスタに無いと中身を決められないので、作らずに理由を残す
+        # 引く値がマスタに無いと中身を決められないので、作らずに理由を残す
         return Judgement(job, Status.NO_MASTER, str(error))
     return Judgement(job, Status.TO_CREATE, record=record)
 
