@@ -18,7 +18,13 @@ from comken.toolbox.excel import Excel
 
 from src.result import cell_date, read_table
 from src.salesforce import Task2
-from src.switch.main_task import DONE_STATUSES, TASK_FIELDS, target_subjects
+from src.switch.main_task import (
+    APPOINT_STATUS,
+    DONE_STATUSES,
+    LINE_STATUSES,
+    TASK_FIELDS,
+    target_subjects,
+)
 
 # テーブルに要る見出し。SOQL の SELECT と同じ TASK_FIELDS に、しぼるのに使う作成日時を足す
 TASK_COLUMNS = [*TASK_FIELDS, Task2.CREATED_DATE]
@@ -45,6 +51,8 @@ def read_ready_tasks(path: Path) -> list[dict[str, Any]]:
         and any(subject in str(row[Task2.SUBJECT]) for subject in target_subjects())
         and config.SUBJECT.BEFORE in str(row[Task2.SUBJECT])
         and row[Task2.STATUS] not in DONE_STATUSES
+        and row[Task2.APPOINT_STATUS] == APPOINT_STATUS
+        and row[Task2.LINE_STATUS] in LINE_STATUSES
         and cell_date(row[Task2.CREATED_DATE], Task2.TABLE, Task2.CREATED_DATE, number)
         >= created_since
     ]

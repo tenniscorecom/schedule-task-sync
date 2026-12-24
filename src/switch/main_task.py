@@ -16,9 +16,23 @@ from src.salesforce import Task2, soql_list
 
 # 取る項目。SOQL の SELECT にも、Excel から読むときに要る見出しにも、この一覧を使う
 # （足すのはここだけ。src/switch/excel_source.py も同じ一覧を見る）
-TASK_FIELDS = ["Id", Task2.LINK_KEY, Task2.READY_DATE, Task2.SUBJECT, Task2.BODY, Task2.STATUS]
+TASK_FIELDS = [
+    "Id",
+    Task2.LINK_KEY,
+    Task2.READY_DATE,
+    Task2.SUBJECT,
+    Task2.BODY,
+    Task2.STATUS,
+    Task2.APPOINT_STATUS,
+    Task2.LINE_STATUS,
+]
 # 終わったタスクの状況。この状況のタスクは対象にしない
 DONE_STATUSES = ["完了", "取り下げ"]
+# アポイントステータスがこの値のタスクだけを対象にする
+APPOINT_STATUS = "アポ未"
+# ラインステータスがこのどれかのタスクだけを対象にする。仮の値なので、社内で直す
+# （直すまでは、対象が 0 件になる）
+LINE_STATUSES = ["仮の値"]
 
 
 def target_subjects() -> list[str]:
@@ -49,6 +63,8 @@ WHERE {Task2.READY_DATE} != null
 AND ({Task2.SUBJECT} LIKE '%{line_subject}%' OR {Task2.SUBJECT} LIKE '%{tv_subject}%')
 AND {Task2.SUBJECT} LIKE '%{config.SUBJECT.BEFORE}%'
 AND {Task2.STATUS} NOT IN ({soql_list(DONE_STATUSES)})
+AND {Task2.APPOINT_STATUS} = '{APPOINT_STATUS}'
+AND {Task2.LINE_STATUS} IN ({soql_list(LINE_STATUSES)})
 AND {Task2.CREATED_DATE} = LAST_N_DAYS:{config.SALESFORCE.TASK_CREATED_DAYS}
 ORDER BY {Task2.READY_DATE}, Id
 """)

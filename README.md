@@ -286,6 +286,8 @@ CSV の結果「未送信」の案件を確かめてから、`config.ini` の `R
    - 工事準備完了日が入っている（先の日付でも対象）
    - 件名に、タスク作成が作る件名（`config.ini` の `[SUBJECT] NEW`。例: ◼︎先行アポ 日程調整依頼(回線_ホーム)・◼︎先行アポ 日程調整依頼(光TV)）が入っている。前後にほかの文字があってもよいが、記号・空白・かっこが違うと対象にならない。切り替えると「本アポ」になるので、次の実行では対象から外れる
    - 状況が「完了」「取り下げ」ではない（終わったタスクは触らない）
+   - アポイントステータスが「アポ未」
+   - ラインステータスが `LINE_STATUSES` のどれか（**API 名も値も仮。社内で直すまでは対象が 0 件になる**）
    - 作成日が 30 日前（`config.ini` の `SALESFORCE.TASK_CREATED_DAYS`。タスク作成と共通）から今日まで。**工事準備完了日がそれより後に入ったタスクは切り替わらない**ので、漏れるときは日数を延ばす
 2. 件名・本文を 1 件ずつ書き換える
 3. 結果ごとの件数をログに出し、対象の全部のタスクの結果を CSV（`OUTPUT_FOLDER` の
@@ -326,6 +328,8 @@ CSV の結果「未送信」の案件を確かめてから、`config.ini` の `R
 | 取る項目（SOQL の SELECT と Excel の見出しの両方） | `src/switch/main_task.py` の `TASK_FIELDS` |
 | 何日前に作られたタスクまで対象にするか（既定 30 日） | `config.ini` の `SALESFORCE.TASK_CREATED_DAYS`（タスク作成と共通） |
 | 終わったとみなす状況（完了・取り下げ） | `src/switch/main_task.py` の `DONE_STATUSES` |
+| 対象にするアポイントステータス・ラインステータス | `src/switch/main_task.py` の `APPOINT_STATUS`・`LINE_STATUSES` |
+| ラインステータスの API 名（仮） | `src/salesforce.py` の `Task2.LINE_STATUS`（取引先責任者の項目なら `Contact__r.` を前に付ける） |
 | 変えた後の本文 | `src/switch/main_task.py` の `NEW_BODY`（改行も見たまま入る。`{今の本文}` の後ろに追記する。消すと置き換えになる） |
 | 変える項目 | `src/switch/main_task.py` の `build_changes` に 1 行足す（例: `Task2.STATUS: "未着手",`）。前の値も CSV に残すには `TASK_FIELDS` にも足す |
 
@@ -358,7 +362,7 @@ API が使えなければ、「設定」→「オブジェクトマネージャ�
 
 タスク作成と同じ `READ_FROM_EXCEL`・`EXCEL_PATH` で、同じ Excel のテーブル「タスク」を読みます。
 
-1. テーブル「タスク」に、タスク作成で使う見出しのほか、`Contact__r.ReadyDate__c`（工事準備完了日）と `Body__c`（本文）も入れる
+1. テーブル「タスク」に、タスク作成で使う見出しのほか、`Contact__r.ReadyDate__c`（工事準備完了日）・`Body__c`（本文）・`AppointStatus__c`（アポイントステータス）・`LineStatus__c`（ラインステータス。仮の名前）も入れる
 2. `本アポ切替.bat` を動かす。Salesforce には繋がず、`取り込む本タスク_日時.csv` を書く（dry-run でも書く）
 3. その CSV を「データインポートウィザード」でタスク2 に取り込む。**「既存レコードを更新」を選び、`Id` で突き合わせる**（新規で取り込むとタスクが増える）
 

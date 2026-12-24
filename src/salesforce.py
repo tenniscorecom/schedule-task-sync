@@ -27,9 +27,13 @@ class Task2:
     # （Contact）の項目なので、「参照の名前.取引先責任者の項目の API 名」と書く。参照の名前は、
     # 参照項目 Contact__c の __c を __r にしたもの（調べ方は README の「工事準備完了日の API 名」）
     READY_DATE = "Contact__r.ReadyDate__c"
+    # アポイントステータス（タスク作成が入れ、本アポ切替が対象をしぼるのに使う）
+    APPOINT_STATUS = "AppointStatus__c"
+    # ラインステータス（本アポ切替が対象をしぼるのに使う）。仮の名前なので、社内で直す。
+    # 取引先責任者の項目なら、READY_DATE と同じく「Contact__r.項目の API 名」と書く
+    LINE_STATUS = "LineStatus__c"
     # ── タスク作成が、作るタスクだけに入れる項目 ──
     PRIORITY = "Priority__c"  # プライオリティ
-    APPOINT_STATUS = "AppointStatus__c"  # アポイントステータス
     WORK_CONTENTS = "WorkContents__c"  # 作業内容
     RECORD_TYPE_ID = "RecordTypeId"  # レコードタイプ
     # API が使えない間に読む Excel の、テーブル名（「テーブル デザイン」で付ける名前）

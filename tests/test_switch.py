@@ -59,6 +59,13 @@ class FakeSalesforce:
             done = re.search(rf"AND {Task2.STATUS} NOT IN \((.+?)\)", soql)
             if done and f"'{task[Task2.STATUS]}'" in done[1].split(", "):
                 continue
+            if f"AND {Task2.APPOINT_STATUS} = 'アポ未'\n" in soql and (
+                task[Task2.APPOINT_STATUS] != "アポ未"
+            ):
+                continue
+            line = re.search(rf"AND {Task2.LINE_STATUS} IN \((.+?)\)", soql)
+            if line and f"'{task[Task2.LINE_STATUS]}'" not in line[1].split(", "):
+                continue
             created = re.search(rf"AND {Task2.CREATED_DATE} = LAST_N_DAYS:(\d+)\n", soql)
             if created and task[Task2.CREATED_DATE][:10] < _days_ago(int(created[1])):
                 continue
@@ -91,6 +98,8 @@ def _task(
         Task2.SUBJECT: subject,
         Task2.BODY: "元の本文\n2 行目",
         Task2.STATUS: "未着手",
+        Task2.APPOINT_STATUS: "アポ未",
+        Task2.LINE_STATUS: "対象",
         Task2.CREATED_DATE: _days_ago(created_days_ago) + "T03:00:00.000Z",
         "OwnerId": "前の人",
     }
@@ -128,6 +137,9 @@ def setup(tmp_path, monkeypatch) -> Callable[..., FakeSalesforce]:
         monkeypatch.setattr(main_task_module, "config", config)
         monkeypatch.setattr(excel_source_module, "config", config)
         monkeypatch.setattr(run_module, "Solution", fake_solution)
+        # 本物の値は社内で入れるので、テストでは決まった値にする
+        for module in (main_task_module, excel_source_module):
+            monkeypatch.setattr(module, "LINE_STATUSES", ["対象", "対象2"])
         return salesforce
 
     return _setup
@@ -190,6 +202,23 @@ def test_only_recently_created_task_is_changed(setup):
     main_module.main(["switch"])
 
     assert [task[Task2.SUBJECT] for task in salesforce.tasks] == [AFTER_SUBJECT, BEFORE_SUBJECT]
+
+
+def test_only_target_appoint_and_line_status_is_changed(setup):
+    """アポ未で、ラインステータスが対象のどれかのタスクだけを変える（空は変えない）。"""
+    salesforce = setup(
+        _task("T1") | {Task2.LINE_STATUS: "対象2"},
+        _task("T2") | {Task2.APPOINT_STATUS: "アポ済"},
+        _task("T3") | {Task2.APPOINT_STATUS: ""},
+        _task("T4") | {Task2.LINE_STATUS: "対象外"},
+        _task("T5") | {Task2.LINE_STATUS: ""},
+    )
+
+    main_module.main(["switch"])
+
+    assert [task["Id"] for task in salesforce.tasks if task[Task2.SUBJECT] == AFTER_SUBJECT] == [
+        "T1"
+    ]
 
 
 def test_second_run_does_not_change_again(setup):
@@ -370,6 +399,8 @@ class TestReadFromExcel:
             _task("T5", subject=AFTER_SUBJECT),
             _task("T7", subject="◼︎先行アポ 日程調整依頼(STB)"),
             _task("T6") | {Task2.STATUS: "完了"},
+            _task("T10") | {Task2.APPOINT_STATUS: "アポ済"},
+            _task("T11") | {Task2.LINE_STATUS: "対象外"},
             _task("T8", created_days_ago=30),
             _task("T9", created_days_ago=31),
         )
