@@ -1,6 +1,7 @@
 """タスク作成・本アポ切替で共通の、結果の CSV と Excel の読み方。"""
 
 import datetime as dt
+from pathlib import Path
 
 import pytest
 from comken.core.table import Table
@@ -69,3 +70,46 @@ def test_write_csv_in_dry_run(tmp_path, mark_dry_run) -> None:
 def test_write_csv_skips_empty(tmp_path) -> None:
     assert write_csv([], tmp_path, "結果") is None
     assert list(tmp_path.iterdir()) == []
+
+
+def test_write_csv_overwrites_same_day(tmp_path) -> None:
+    """同じ日は 1 つのファイルを上書きする。列が前の回と違っても書ける。"""
+    first = write_csv([{"列": "1 回目"}], tmp_path, "結果")
+    second = write_csv([{"別の列": "2 回目"}], tmp_path, "結果")
+
+    assert first == second
+    assert list(tmp_path.iterdir()) == [second]
+    assert "2 回目" in second.read_text(encoding="utf-8-sig")
+    assert "1 回目" not in second.read_text(encoding="utf-8-sig")
+
+
+def test_write_csv_removes_same_day_file_when_empty(tmp_path) -> None:
+    """行が 0 件の回は、その日の前の回のファイルを残さない（取り込み用を二重に取り込まない）。"""
+    write_csv([{"列": "値"}], tmp_path, "取り込む")
+
+    assert write_csv([], tmp_path, "取り込む") is None
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_write_csv_keeps_other_days(tmp_path, monkeypatch) -> None:
+    import src.result as result_module
+
+    monkeypatch.setattr(result_module, "today", lambda: dt.date(2026, 12, 23))
+    old = write_csv([{"列": "前の日"}], tmp_path, "結果")
+    monkeypatch.setattr(result_module, "today", lambda: dt.date(2026, 12, 24))
+    new = write_csv([{"列": "今日"}], tmp_path, "結果")
+
+    assert old.name == "結果_20261223.csv"
+    assert new.name == "結果_20261224.csv"
+    assert old.exists()
+
+
+def test_write_csv_says_close_when_file_is_open(tmp_path, monkeypatch) -> None:
+    write_csv([{"列": "値"}], tmp_path, "結果")
+
+    def locked(self, missing_ok=False):
+        raise PermissionError(self)
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    with pytest.raises(ComkenError, match="閉じて"):
+        write_csv([{"列": "値"}], tmp_path, "結果")

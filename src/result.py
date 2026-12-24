@@ -1,7 +1,7 @@
 """タスク作成（src/create）と本アポ切替（src/switch）で共通の、結果のまとめ方と Excel の読み方。
 
 - 結果の CSV の「結果」列の値（``Outcome``）と、件数のログ（``report``）
-- 日時入りの名前で CSV を書く（``write_csv``。dry-run でも書く）
+- 日付入りの名前で CSV を書く（``write_csv``。同じ日は上書き。dry-run でも書く）
 - API が使えない間に、書き出した Excel のテーブルを読む（``read_table``・``cell_date``）
 """
 
@@ -12,7 +12,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
-from comken.core.dates import now
+from comken.core.dates import today
 from comken.core.text import normalize
 from comken.exceptions import ComkenError
 from comken.runtime import dry_run, is_dry_run
@@ -77,16 +77,26 @@ def report_on_error[T: HasOutcome](
 def write_csv(
     rows: list[dict[str, Any]], folder: Path, name: str, *, mark_dry_run: bool = True
 ) -> Path | None:
-    """``{name}_{日時}.csv`` に書き、書いたファイルを返す。行が 0 件なら書かない。
+    """``{name}_{日付}.csv``（例: タスク作成結果_20261224.csv）に書き、書いたファイルを返す。
 
-    前の結果を上書きしないよう、ファイル名に日時を入れる。``mark_dry_run`` なら、dry-run の
-    結果だとファイル名だけで分かるよう、名前の最後に ``_dry-run`` を付ける。
+    同じ日にもう一度動かしたら、その日のファイルを上書きする（その日の最後の結果だけが残る）。
+    行が 0 件なら書かず、その日の前の回のファイルも消す（取り込み用を二重に取り込まないため）。
+    ``mark_dry_run`` なら、dry-run の結果だとファイル名だけで分かるよう、名前の最後に
+    ``_dry-run`` を付ける（本番の結果を dry-run で上書きしない）。
     どれも送る前に中身を確かめるための CSV なので、dry-run でも書く。
     """
+    suffix = "_dry-run" if mark_dry_run and is_dry_run() else ""
+    path = folder / f"{name}_{today():%Y%m%d}{suffix}.csv"
+    # 前の回の列と今回の列が違っても書けるよう、足し直さずに消してから書く
+    try:
+        path.unlink(missing_ok=True)
+    except PermissionError:
+        raise ComkenError(
+            f"同じ日の CSV を上書きできません: {path}\n"
+            "対処: Excel などで開いていたら閉じて、もう一度動かしてください。"
+        ) from None
     if not rows:
         return None
-    suffix = "_dry-run" if mark_dry_run and is_dry_run() else ""
-    path = folder / f"{name}_{now():%Y%m%d_%H%M%S}{suffix}.csv"
     with dry_run(False), CSV(path) as csv:
         csv.replace(rows)
     return path
