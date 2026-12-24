@@ -41,7 +41,12 @@ CON1 = {"Id": "CON1", "CustomerCode": "C1"}
 
 
 def job(
-    receipt_no: str, customer_id: str, *, team: str = "班1", route: str = "", **columns: object
+    receipt_no: str,
+    customer_id: str,
+    *,
+    team: str = "班1",
+    remote_station: str = "",
+    **columns: object,
 ) -> dict[str, object]:
     """パススルークエリの 1 行。マスタにある値を既定にしてある。"""
     return {
@@ -50,7 +55,7 @@ def job(
         "工事委託会社": "委託A",
         "施工担当班": team,
         "管轄支店": "支店1",
-        "ルート局": route,
+        "リモート局": remote_station,
         COL_TV_NEED: "否",  # 回線工事だけ
     } | columns
 
@@ -411,9 +416,9 @@ class TestCreateTask:
             "作業内容2",
         ]
 
-    def test_blank_team_is_filled_from_route(self, setup) -> None:
+    def test_blank_team_is_filled_from_remote_station(self, setup) -> None:
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
-        setup([job("0123456789", "C1", team="", route="局1")], salesforce)
+        setup([job("0123456789", "C1", team="", remote_station="局1")], salesforce)
 
         assert salesforce.inserted[0][1][Task2.WORK_COMPANY] == "WC1"
 

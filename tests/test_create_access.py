@@ -36,19 +36,19 @@ def _row(**columns: object) -> dict[str, object]:
         "工事委託会社": "委託A",
         "施工担当班": "",
         "管轄支店": "支店1",
-        "ルート局": "",
+        "リモート局": "",
         "光テレビ要否": "否",
     } | columns
 
 
-def test_team_in_job_wins_over_route() -> None:
-    (job,) = _jobs([_row(施工担当班="班9", ルート局="局1")])
+def test_team_in_job_wins_over_remote_station() -> None:
+    (job,) = _jobs([_row(施工担当班="班9", リモート局="局1")])
 
     assert job.team == "班9"
 
 
-def test_blank_team_is_filled_from_route_and_unknown_route_stays_blank() -> None:
-    first, second = _jobs([_row(ルート局="局1"), _row(受付番号="0123456780", ルート局="局X")])
+def test_blank_team_is_filled_from_remote_station_and_unknown_station_stays_blank() -> None:
+    first, second = _jobs([_row(リモート局="局1"), _row(受付番号="0123456780", リモート局="局X")])
 
     assert (first.team, second.team) == ("班1", "")
 

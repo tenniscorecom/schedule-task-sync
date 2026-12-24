@@ -44,7 +44,7 @@ COL_CUSTOMER_ID = "お客様ID"
 COL_CONTRACTOR = "工事委託会社"
 COL_TEAM = "施工担当班"
 COL_BRANCH = "管轄支店"
-COL_ROUTE = "ルート局"
+COL_REMOTE_STATION = "リモート局"
 COL_TV_NEED = "光テレビ要否"
 
 
@@ -64,7 +64,7 @@ ENABLED_MASTER = Master("TM_工事委託会社", key="工事委託会社", value
 WORK_COMPANY_MASTER = Master("TM_作業会社", key="作業会社", value="SalesforceID")
 OWNER_MASTER = Master("TM_所有者", key="管轄支店", value="SalesforceID")
 # 「施工班」列の値を、案件の「施工担当班」が空のときに使う
-TEAM_MASTER = Master("TM_ルート局", key="ルート局", value="施工班")
+TEAM_MASTER = Master("TM_リモート局", key="リモート局", value="施工班")
 
 
 @dataclass(frozen=True)
@@ -74,7 +74,7 @@ class Masters:
     lead_days: dict[str, int]  # 工事委託会社 → アポまで空ける日数
     work_company_ids: dict[str, str]  # 作業会社（案件の施工担当班で引く）→ Salesforce の ID
     owner_ids: dict[str, str]  # 管轄支店 → 所有者（ユーザー）の Salesforce の ID
-    team_by_route: dict[str, str]  # ルート局 → 施工担当班（案件で空のときに補う）
+    team_by_remote_station: dict[str, str]  # リモート局 → 施工担当班（案件で空のときに補う）
     disabled_contractors: frozenset[str]  # 無効になっている工事委託会社
 
 
@@ -86,7 +86,7 @@ class Job:
     work_type: str  # LINE_WORK か TV_WORK
     customer_id: str
     contractor: str  # 工事委託会社
-    team: str  # 施工担当班。作業会社を引く。クエリで空ならルート局から補った値
+    team: str  # 施工担当班。作業会社を引く。クエリで空ならリモート局から補った値
     branch: str  # 管轄支店。所有者を引く
 
     @property
@@ -124,7 +124,9 @@ def read_masters(access: AccessDatabase) -> Masters:
         lead_days={key: _lead_days(key, days) for key, days in lookup(LEAD_DAYS_MASTER).items()},
         work_company_ids={key: str(value) for key, value in work_companies.items()},
         owner_ids={key: str(value) for key, value in lookup(OWNER_MASTER).items()},
-        team_by_route={key: normalize(value) for key, value in lookup(TEAM_MASTER).items()},
+        team_by_remote_station={
+            key: normalize(value) for key, value in lookup(TEAM_MASTER).items()
+        },
         disabled_contractors=frozenset(
             key
             for key, value in access.read_table(ENABLED_MASTER.table)
@@ -197,15 +199,17 @@ def to_jobs(table: Table, masters: Masters) -> list[Job]:
         COL_CONTRACTOR,
         COL_TEAM,
         COL_BRANCH,
-        COL_ROUTE,
+        COL_REMOTE_STATION,
         COL_TV_NEED,
     )
 
     # 同じ案件をまとめるための入れ物。キーは「同じ案件か」を見分ける項目
     jobs: dict[tuple[str, ...], Job] = {}
     for row in table:
-        # 施工担当班が空なら、ルート局のマスタから補う
-        team = normalize(row[COL_TEAM]) or masters.team_by_route.get(normalize(row[COL_ROUTE]), "")
+        # 施工担当班が空なら、リモート局のマスタから補う
+        team = normalize(row[COL_TEAM]) or masters.team_by_remote_station.get(
+            normalize(row[COL_REMOTE_STATION]), ""
+        )
         # 「要」のときだけ、光テレビの案件も作る
         needs_tv = normalize(row[COL_TV_NEED]) == TV_NEEDED
         for work_type in (LINE_WORK, TV_WORK) if needs_tv else (LINE_WORK,):
