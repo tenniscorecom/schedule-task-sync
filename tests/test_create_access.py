@@ -34,7 +34,6 @@ def _row(**columns: object) -> dict[str, object]:
         "受付番号": "0123456789",
         "お客様ID": "C1",
         "工事委託会社": "委託A",
-        "作業会社": "作業A",
         "施工班": "",
         "ルート局": "",
         "光テレビ要否": "否",
@@ -81,9 +80,9 @@ def test_first_row_is_used_when_work_company_is_duplicated() -> None:
     """作業会社だけは重複しても止まらず、最初の行の ID を使う。"""
     FakeAccess.reset(Table([], []))
     # そろえると同じ会社
-    FakeAccess.set_master(WORK_COMPANY_MASTER, {"作業A": "ID1", " 作業A ": "ID2"})
+    FakeAccess.set_master(WORK_COMPANY_MASTER, {"委託A": "ID1", " 委託A ": "ID2"})
 
-    assert read_masters(_access()).work_company_ids == {"作業A": "ID1"}
+    assert read_masters(_access()).work_company_ids == {"委託A": "ID1"}
 
 
 @pytest.mark.parametrize(

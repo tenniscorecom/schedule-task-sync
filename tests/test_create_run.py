@@ -48,7 +48,6 @@ def job(
         "受付番号": receipt_no,
         "お客様ID": customer_id,
         "工事委託会社": "委託A",
-        "作業会社": "作業A",
         "施工班": team,
         "ルート局": route,
         COL_TV_NEED: "否",  # 回線工事だけ

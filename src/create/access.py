@@ -39,8 +39,8 @@ TV_NEEDED = "要"
 # ━━ 案件のパススルークエリの列 ━━
 COL_RECEIPT_NO = "受付番号"
 COL_CUSTOMER_ID = "お客様ID"
+# M_工事委託会社 と M_作業会社 は、どちらもこの列の値で引く
 COL_CONTRACTOR = "工事委託会社"
-COL_WORK_COMPANY = "作業会社"
 COL_TEAM = "施工班"
 COL_ROUTE = "ルート局"
 COL_TV_NEED = "光テレビ要否"
@@ -55,12 +55,12 @@ class Master(NamedTuple):
     value: str
 
 
-LEAD_DAYS_MASTER = Master("m_工事委託会社", key="工事委託会社", value="日数")
+LEAD_DAYS_MASTER = Master("M_工事委託会社", key="工事委託会社", value="日数")
 # 「有効」列は Access の Yes/No 型。True なら有効、False と空欄は無効（下の is_enabled）
-ENABLED_MASTER = Master("m_工事委託会社", key="工事委託会社", value="有効")
-WORK_COMPANY_MASTER = Master("m_作業会社", key="作業会社", value="SalesforceID")
-OWNER_MASTER = Master("m_所有者", key="施工班", value="SalesforceID")
-TEAM_MASTER = Master("m_ルート局", key="ルート局", value="施工班")
+ENABLED_MASTER = Master("M_工事委託会社", key="工事委託会社", value="有効")
+WORK_COMPANY_MASTER = Master("M_作業会社", key="作業会社", value="SalesforceID")
+OWNER_MASTER = Master("M_所有者", key="施工班", value="SalesforceID")
+TEAM_MASTER = Master("M_ルート局", key="ルート局", value="施工班")
 
 
 @dataclass(frozen=True)
@@ -68,7 +68,7 @@ class Masters:
     """タスクを作るときに引くマスタ。キーは ``normalize`` した値。"""
 
     lead_days: dict[str, int]  # 工事委託会社 → アポまで空ける日数
-    work_company_ids: dict[str, str]  # 作業会社 → Salesforce の ID
+    work_company_ids: dict[str, str]  # 作業会社（案件の工事委託会社で引く）→ Salesforce の ID
     owner_ids: dict[str, str]  # 施工班 → 所有者（ユーザー）の Salesforce の ID
     team_by_route: dict[str, str]  # ルート局 → 施工班（案件に施工班が無いときに補う）
     disabled_contractors: frozenset[str]  # 無効になっている工事委託会社
@@ -81,8 +81,7 @@ class Job:
     receipt_no: str
     work_type: str  # LINE_WORK か TV_WORK
     customer_id: str
-    contractor: str  # 工事委託会社
-    work_company: str  # 作業会社
+    contractor: str  # 工事委託会社。作業会社のマスタもこの値で引く
     team: str  # 施工班。クエリで空ならルート局から補った値
 
     @property
@@ -191,7 +190,6 @@ def to_jobs(table: Table, masters: Masters) -> list[Job]:
         COL_RECEIPT_NO,
         COL_CUSTOMER_ID,
         COL_CONTRACTOR,
-        COL_WORK_COMPANY,
         COL_TEAM,
         COL_ROUTE,
         COL_TV_NEED,
@@ -211,7 +209,6 @@ def to_jobs(table: Table, masters: Masters) -> list[Job]:
                 work_type=work_type,
                 customer_id=normalize(row[COL_CUSTOMER_ID]),
                 contractor=normalize(row[COL_CONTRACTOR]),
-                work_company=normalize(row[COL_WORK_COMPANY]),
                 team=team,
             )
             key = (job.receipt_no, job.work_type, job.customer_id)

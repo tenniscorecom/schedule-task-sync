@@ -283,7 +283,7 @@ class FakeAccess:
         cls.tables = {
             RECEIPT_QUERY: jobs,
             LEAD_DAYS_MASTER.table: contractor_master({"委託A": (15, True)}),
-            WORK_COMPANY_MASTER.table: _master(WORK_COMPANY_MASTER, {"作業A": "WC1"}),
+            WORK_COMPANY_MASTER.table: _master(WORK_COMPANY_MASTER, {"委託A": "WC1"}),
             OWNER_MASTER.table: _master(OWNER_MASTER, {"班1": "USER1"}),
             TEAM_MASTER.table: _master(TEAM_MASTER, {"局1": "班1"}),
         }

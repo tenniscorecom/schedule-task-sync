@@ -42,7 +42,7 @@ def build_task(
         Task2.LINK_KEY: job.link_key,
         Task2.CONTACT: contact_id,
         Task2.BODY: _new_body(lead_days, body_extra),
-        Task2.WORK_COMPANY: _look_up(masters.work_company_ids, job.work_company, "作業会社"),
+        Task2.WORK_COMPANY: _look_up(masters.work_company_ids, job.contractor, "作業会社"),
         Task2.OWNER_ID: _look_up(masters.owner_ids, job.team, "施工班"),
         Task2.STATUS: NEW_STATUS,
         Task2.PRIORITY: NEW_PRIORITY,

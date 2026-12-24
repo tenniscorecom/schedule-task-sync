@@ -82,7 +82,6 @@ def test_result_file_name_shows_dry_run(tmp_path, dry_run_on) -> None:
         work_type=LINE_WORK,
         customer_id="C1",
         contractor="委託A",
-        work_company="作業A",
         team="班A",
     )
     with dry_run(dry_run_on):
