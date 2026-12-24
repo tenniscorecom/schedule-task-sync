@@ -7,11 +7,12 @@ Salesforce の日程調整依頼タスク（カスタムオブジェクト「タ
 | `タスク作成.bat` | 受付システムの案件（Access のパススルークエリで読む）とタスクを突き合わせ、タスクが無い案件に先行アポのタスクを作る | `RUN.DRY_RUN` |
 | `本アポ切替.bat` | 工事準備完了日が入った先行アポのタスクを、本アポに切り替える（件名と本文を変える） | `RUN.SWITCH_DRY_RUN` |
 
-2 つは別々に動き、片方が止まってももう片方は動きます。入口は `main.py` 1 つで、引数（`create`・`switch`）で選びます。引数が無い・違うときは使い方を出して終了コード 2 で止まります。`config.ini` と Salesforce の API 名（`src/salesforce.py`）、結果のまとめ方（`src/result.py`）は共通です。
+2 つは別々に動き、片方が止まってももう片方は動きます。入口は `main.py` 1 つで、引数（`create`・`switch`・`ids`）で選びます。引数が無い・違うときは使い方を出して終了コード 2 で止まります。`config.ini` と Salesforce の API 名（`src/salesforce.py`）、結果のまとめ方（`src/result.py`）は共通です。
 
 ```text
 タスク作成.bat     → python main.py create → src/create/   タスク作成だけで使う
 本アポ切替.bat     → python main.py switch → src/switch/   本アポ切替だけで使う
+ID調査.bat         → python main.py ids    → src/find_ids.py  社内で入れる内部 ID を調べる（人が 1 回動かす）
 config.ini・src/salesforce.py・src/result.py                両方で使う（src/result.py は結果の区分・件数のログ・CSV の書き方・Excel の読み方）
 ```
 
@@ -200,6 +201,25 @@ Access 側の名前がこの表と違うと、読むところで止まります�
 
 - タスクに入れる項目を増やす: `src/create/new_task.py` の `build_task` に 1 行足す
 - 「この案件は対象外」という条件を足す: `src/create/decide.py` の `exclusion_reason`。返した文が CSV の「理由」に出る
+
+## 社内で入れる内部 ID を調べる
+
+`ID調査.bat`（`python main.py ids`）を動かすと、`OUTPUT_FOLDER` に `内部ID_サンドボックス_日時.csv`（本番なら `内部ID_本番_日時.csv`）ができます。Salesforce から読むだけで、何も作らず、変えません。
+
+| 項目 | 「入れる値」を入れる場所 |
+|---|---|
+| レコードタイプ | `src/create/new_task.py` の `NEW_RECORD_TYPE_ID` |
+| 作業内容（回線工事・光テレビ） | `src/create/new_task.py` の `NEW_WORK_CONTENTS_IDS` |
+| 作業会社 | Access の `TM_作業会社` の `SalesforceID` |
+| 所有者（ユーザー・キュー） | Access の `TM_所有者` の `SalesforceID` |
+
+1. `config.ini` の `SALESFORCE.SANDBOX` を、調べる組織に合わせて動かす。**サンドボックスと本番は別々に調べる**（ID が違うため）
+2. CSV は、使用数が多い順に並んでいる。使用数は、90 日以内に作られた日程調整依頼タスクで使われた数（回線工事と光テレビは、件名の言葉 `SUBJECT.LINE`・`SUBJECT.TV` で分ける）
+3. 名前と使用数を見て、「入れる値」を上の場所に入れる
+
+- 使用数が全部 0 なら、件名の言葉が実際のタスクと合っているかを確かめます。
+- API を使うので、`READ_FROM_EXCEL = true` の間も Salesforce にログインします。API が使えない組織では動きません。
+- **このリポジトリは公開なので、調べた ID はコミットしません。** 社内のコピーにだけ入れます（`output` フォルダは git の対象外）。
 
 ## API が使えない間（Excel から読み、Web から取り込む）
 

@@ -1,7 +1,8 @@
-"""エントリポイント。引数でタスク作成か本アポ切替かを選ぶ。
+"""エントリポイント。引数ですることを選ぶ。
 
     python main.py create   タスク作成（src/create）
     python main.py switch   本アポ切替（src/switch）
+    python main.py ids      社内で入れる内部 ID の調査（src/find_ids.py。読むだけ）
 
 既定は dry-run（Salesforce に何も書き込まず、判定をログと結果の CSV に出すだけ）。
 CSV の結果「未送信」を確かめてから、``config.ini`` の ``DRY_RUN``（タスク作成）・
@@ -19,6 +20,7 @@ from comken import comken_logger, config, dry_run
 from comken.exceptions import ComkenError, ConfigCreatedError
 
 from src.create.run import run as run_create
+from src.find_ids import run as run_find_ids
 from src.result import Outcome
 from src.switch.run import run as run_switch
 
@@ -43,17 +45,24 @@ def switch() -> int:
     return _exit_code(failed, "ほかは変えました")
 
 
+def ids() -> int:
+    """内部 ID の調査。Salesforce から読むだけ。"""
+    run_find_ids()
+    return 0
+
+
 # 引数 → すること
-COMMANDS = {"create": create, "switch": switch}
+COMMANDS = {"create": create, "switch": switch, "ids": ids}
 
 
 def main(argv: list[str]) -> int:
     """引数で選んだ方を動かし、終了コードを返す。"""
-    # 引数が無い・違うときは、どちらも動かさず、使い方を出して終了コード 2 で終わる
+    # 引数が無い・違うときは、何も動かさず、使い方を出して終了コード 2 で終わる
     if len(argv) != 1 or argv[0] not in COMMANDS:
         logger.error(
             "引数が違います: %s\n"
-            "使い方: python main.py create（タスク作成） / python main.py switch（本アポ切替）",
+            "使い方: python main.py create（タスク作成） / python main.py switch（本アポ切替）"
+            " / python main.py ids（内部 ID の調査）",
             " ".join(argv) or "（無し）",
         )
         return 2
