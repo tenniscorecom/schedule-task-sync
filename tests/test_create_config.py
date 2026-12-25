@@ -1,10 +1,10 @@
-"""config.ini の読み込み。dry-run・接続先・案件のクエリ名を読むところ。"""
+"""入口（main.py）の引数と、config.ini の読み込み。dry-run・接続先・案件のクエリ名を読むところ。"""
 
 from types import SimpleNamespace
 
 import pytest
-from comken.core.config import Config
 from comken.core.table import Table
+from comken.exceptions import ComkenError
 from comken.runtime import dry_run, is_dry_run
 
 import main as main_module
@@ -16,21 +16,15 @@ from src.result import Outcome
 from tests.fakes import FakeAccess, FakeSalesforce, write_config
 
 
-def _run_main(monkeypatch, config: Config) -> list[bool]:
-    """main() を動かし、その中で dry-run が有効だったかを記録して返す。"""
+@pytest.mark.parametrize("command", ["create", "switch"])
+@pytest.mark.parametrize(("options", "expected"), [([], True), (["--execute"], False)])
+def test_only_execute_turns_dry_run_off(monkeypatch, command, options, expected) -> None:
     seen: list[bool] = []
-    monkeypatch.setattr(main_module, "config", config)
-    monkeypatch.setattr(main_module, "run_create", lambda: seen.append(is_dry_run()) or [])
-    main_module.main(["create"])
-    return seen
+    monkeypatch.setattr(main_module, f"run_{command}", lambda: seen.append(is_dry_run()) or [])
 
+    main_module.main([command, *options])
 
-class TestDryRun:
-    def test_dry_run_true_turns_dry_run_on(self, tmp_path, monkeypatch) -> None:
-        assert _run_main(monkeypatch, write_config(tmp_path, dry_run="true")) == [True]
-
-    def test_dry_run_false_turns_dry_run_off(self, tmp_path, monkeypatch) -> None:
-        assert _run_main(monkeypatch, write_config(tmp_path, dry_run="false")) == [False]
+    assert seen == [expected]
 
 
 class TestRunSettings:
@@ -104,15 +98,29 @@ class TestExitCode:
             ([], 0),
         ],
     )
-    def test_exit_code(self, tmp_path, monkeypatch, outcomes, expected) -> None:
-        monkeypatch.setattr(main_module, "config", write_config(tmp_path))
+    def test_exit_code(self, monkeypatch, outcomes, expected) -> None:
         result = [SimpleNamespace(outcome=outcome) for outcome in outcomes]
         monkeypatch.setattr(main_module, "run_create", lambda: result)
 
         assert main_module.main(["create"]) == expected
 
 
-@pytest.mark.parametrize("argv", [[], ["sync"], ["create", "switch"]])
+def test_time_is_logged_even_when_stopped(monkeypatch, caplog) -> None:
+    """かかった時間は、途中で止まったときもログに出る。"""
+
+    def stop() -> list:
+        raise ComkenError("止まった")
+
+    monkeypatch.setattr(main_module, "run_create", stop)
+    with caplog.at_level("INFO"), pytest.raises(ComkenError):
+        main_module.main(["create"])
+
+    assert "タスク作成にかかった時間: " in caplog.text
+
+
+@pytest.mark.parametrize(
+    "argv", [[], ["sync"], ["create", "switch"], ["create", "--exec"], ["--execute"]]
+)
 def test_without_command_shows_usage(argv, monkeypatch) -> None:
     """引数が無い・違うときは、どちらも動かさず、終了コード 2 で終わる。"""
 

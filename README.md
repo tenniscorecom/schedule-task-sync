@@ -5,25 +5,27 @@ Salesforce の日程調整依頼タスク（カスタムオブジェクト「タ
 - 運用する人向けの手順: [docs/使い方.md](docs/使い方.md)
 - AI・開発者向けの細かい仕様: [docs/仕様書.md](docs/仕様書.md)（この README は置き場所の早見表）
 
-| 起動 | すること | dry-run の設定 |
-|---|---|---|
-| `タスク作成.bat` | 受付システムの案件（Access のパススルークエリで読む）とタスクを突き合わせ、タスクが無い案件に先行アポのタスクを作る | `RUN.DRY_RUN` |
-| `本アポ切替.bat` | 工事準備完了日が入った先行アポのタスクを、本アポに切り替える（件名・本文・状況・プライオリティを変える） | `RUN.SWITCH_DRY_RUN` |
+| 起動 | すること |
+|---|---|
+| `python main.py create` | 受付システムの案件（Access のパススルークエリで読む）とタスクを突き合わせ、タスクが無い案件に先行アポのタスクを作る |
+| `python main.py switch` | 工事準備完了日が入った先行アポのタスクを、本アポに切り替える（件名・本文・状況・プライオリティを変える） |
+
+**何も付けなければ dry-run（Salesforce は変えず、CSV に出すだけ）です。本当に変えるときだけ、最後に `--execute` を付けます。**
 
 2 つは別々に動き、片方が止まってももう片方は動きます。入口は `main.py` 1 つで、引数（`create`・`switch`・`ids`）で選びます。引数が無い・違うときは使い方を出して終了コード 2 で止まります。`config.ini` と Salesforce の API 名（`src/salesforce.py`）、結果のまとめ方（`src/result.py`）は共通です。
 
 ```text
-タスク作成.bat     → python main.py create → src/create/   タスク作成だけで使う
-本アポ切替.bat     → python main.py switch → src/switch/   本アポ切替だけで使う
-ID調査.bat         → python main.py ids    → src/find_ids.py  社内で入れる内部 ID を調べる（人が 1 回動かす）
+python main.py create → src/create/      タスク作成だけで使う
+python main.py switch → src/switch/      本アポ切替だけで使う
+python main.py ids    → src/find_ids.py  社内で入れる内部 ID を調べる（人が 1 回動かす）
 config.ini・src/salesforce.py・src/result.py                両方で使う（src/result.py は結果の区分・件数のログ・CSV の書き方・Excel の読み方）
 ```
 
 ## 運用（RPA から動かす）
 
-1. `タスク作成.bat` を動かし、終わるのを待つ
+1. `python main.py create --execute` を動かし、終わるのを待つ（`main.py` はフルパスで書けば、どのフォルダから呼んでもよい）
 2. 終了コードを控える。**0 でなくても次へ進む**
-3. `本アポ切替.bat` を動かし、終わるのを待つ
+3. `python main.py switch --execute` を動かし、終わるのを待つ
 4. どちらかが 0 以外なら、担当者に知らせる
 
 タスク作成を先にすると、作った時点で工事準備完了日が入っているタスクも、その日のうちに本アポになります。
@@ -31,10 +33,12 @@ config.ini・src/salesforce.py・src/result.py                両方で使う（
 | 終了コード | 意味 | すること |
 |---|---|---|
 | 0 | 最後まで動いた | タスク作成は、CSV の「要確認」を見る（**要確認があっても 0 で終わる**） |
-| 1 | 断られたタスクがあるか、途中で止まった | CSV の「理由」とログを見て直し、その bat だけもう一度動かす |
+| 1 | 断られたタスクがあるか、途中で止まった | CSV の「理由」とログを見て直し、そのコマンドだけもう一度動かす |
 
 - 初回は `config.ini` が無いので、作るだけで終了コード 1 で止まります。RPA に載せる前に、人が 1 回動かして値を書いておきます。
-- `実行.bat` は `タスク作成.bat` に名前を変えました（2026-12-23）。
+- **`--execute` を付け忘れると dry-run になり、終了コード 0 で終わってもタスクは作られません。** 結果の CSV の名前に `_dry-run` が付いていたら、付け忘れです。
+- かかった時間は、ログの最後のほうに「タスク作成にかかった時間: ○秒」と出ます（途中で止まったときも）。
+- bat はやめました（2026-12-25）。`python main.py` を直接呼びます。
 
 # タスク作成
 
@@ -51,7 +55,7 @@ config.ini・src/salesforce.py・src/result.py                両方で使う（
 
 | ファイル | 中身 |
 |---|---|
-| **`config.ini.example`** | **実行のたびに変える値（dry-run か否か・接続先・案件のクエリ名）** |
+| **`config.ini.example`** | **場所・接続先・案件のクエリ名・件名の言葉** |
 | `src/create/run.py` | 上の流れとログ |
 | `src/create/access.py` | 案件とマスタを読む |
 | `src/create/find_tasks.py` | タスクとコンタクトを取る |
@@ -186,12 +190,12 @@ Access 側の名前がこの表と違うと、読むところで止まります�
 
 ## 直すところ
 
-**ファイルの場所・実行のたびに変える値・件名の言葉は `config.ini` にあります。** それ以外の名前は、
+**ファイルの場所・接続先・件名の言葉は `config.ini` にあります。** それ以外の名前は、
 使うファイルの先頭にあります（2026-12-22 に `src/constants.py` をやめました）。
 
 | 直したいもの | 置き場所 |
 |---|---|
-| dry-run を外す | `config.ini` の `RUN.DRY_RUN` |
+| dry-run を外す | 起動するときに `--execute` を付ける |
 | 本番の組織につなぐ | `config.ini` の `SALESFORCE.SANDBOX` |
 | API を使わず Excel から読む（本番の API が使えない間だけ） | `config.ini` の `SALESFORCE.READ_FROM_EXCEL`・`EXCEL_PATH`（下の「API が使えない間」） |
 | 何日前に作られたタスクまで見るか（既定 30 日） | `config.ini` の `SALESFORCE.TASK_CREATED_DAYS` |
@@ -211,7 +215,7 @@ Access 側の名前がこの表と違うと、読むところで止まります�
 
 ## 社内で入れる内部 ID を調べる
 
-`ID調査.bat`（`python main.py ids`）を動かすと、`OUTPUT_FOLDER` に `内部ID_サンドボックス_日付.csv`（本番なら `内部ID_本番_日付.csv`）ができます。Salesforce から読むだけで、何も作らず、変えません。
+`python main.py ids`を動かすと、`OUTPUT_FOLDER` に `内部ID_サンドボックス_日付.csv`（本番なら `内部ID_本番_日付.csv`）ができます。Salesforce から読むだけで、何も作らず、変えません。
 
 | 項目 | 「入れる値」を入れる場所 |
 |---|---|
@@ -241,7 +245,7 @@ Access 側の名前がこの表と違うと、読むところで止まります�
 2. `config.ini` の `READ_FROM_EXCEL = true`、`EXCEL_PATH` にその Excel を書いて実行する
    - Salesforce には繋がない。判定はいつもと同じで、作る案件は結果の CSV で「未送信」になる
    - `LinkKey__c`・カスタマーコードの列は、書式を「文字列」にして貼る（数値だと先頭の 0 が消えるので止まる）
-   - 取り込み用の CSV は `DRY_RUN` に関係なく書く（どちらでも Salesforce には送らない）
+   - 取り込み用の CSV は dry-run かどうかに関係なく書く（どちらでも Salesforce には送らない）
 3. 出力先にできる `取り込むタスク_日付.csv` を、Salesforce の「データインポートウィザード」で
    タスク2 に取り込む（文字コードは UTF-8。見出しは API 名なので、項目の対応付けを確かめる）
 
@@ -251,26 +255,25 @@ Access 側の名前がこの表と違うと、読むところで止まります�
 ## 実行
 
 ```powershell
-タスク作成.bat
+python main.py create            # dry-run
+python main.py create --execute  # 本当に作る
 ```
 
-（`python main.py create` と同じ）
-
-**既定は dry-run です。** Salesforce にタスクを作らず、結果ごとの件数をログ（画面と `logs` フォルダ）に、案件ごとの結果を CSV に出すだけです。
+**`--execute` を付けなければ dry-run です。** Salesforce にタスクを作らず、結果ごとの件数をログ（画面と `logs` フォルダ）に、案件ごとの結果を CSV に出すだけです。
 
 1 回目は `config.ini` が無いので、`config.ini.example` から `config.ini` が作られて、案内を出して終了コード 1 で止まります。
-`config.ini` を開いて値（`DRY_RUN`・`SANDBOX`・`RECEIPT_QUERY`）を確認したら、もう一度動かします。
+`config.ini` を開いて値（`SANDBOX`・`RECEIPT_QUERY`）を確認したら、もう一度動かします。
 
-CSV の結果「未送信」の案件を確かめてから、`config.ini` の `RUN.DRY_RUN` を `false` にして動かします。
-本番の組織に作るときは、`SALESFORCE` の `SANDBOX` も `false` にします（既定はサンドボックス）。
+CSV の結果「未送信」の案件を確かめてから、`--execute` を付けて動かします。
+本番の組織に作るときは、`config.ini` の `SALESFORCE` の `SANDBOX` も `false` にします（既定はサンドボックス）。
 
 途中で失敗しても、作り終えたタスクには連携キーが入っているので、次の実行で「作成済み（連携キー）」になり、そのままやり直せます。
 
 ## 変えた理由
 
-- **実行のたびに変える値だけ `config.ini` に置きました。** dry-run か否か・本番かサンドボックスか・案件のクエリ名は、
-  動かすたびに人が変える値です。コードに書いておくと、「dry-run で見るつもりだったのに本番の組織に書いていた」のような
-  事故が起こりえます。`true` / `false` は comken の Config が真偽値にします。
+- **dry-run は `config.ini` に置かず、起動するときの引数で選びます。** ファイルに置くと、戻し忘れて「毎日動いているのに
+  何も作られない」「試すつもりで本当に作った」が起こりえます。付け忘れても dry-run になるよう、本当に変えるほうに引数を付けます。
+- **本番かサンドボックスか・場所・案件のクエリ名は `config.ini` に置きました。** PC ごとに決まる値だからです。`true` / `false` は comken の Config が真偽値にします。
 - **接続先は Solution の組織に固定しました。** このツールが使うのは Solution だけなので、選ぶ余地がありません。
   サンドボックスか本番かだけを `config.ini` で選びます。
 - **先に片付けるタスク（電話コンサル・住所確認など）が動いている案件には日程調整依頼を作りません。** そのタスクが動いている間は
@@ -372,7 +375,7 @@ API が使えなければ、「設定」→「オブジェクトマネージャ�
 タスク作成と同じ `READ_FROM_EXCEL`・`EXCEL_PATH` で、同じ Excel のテーブル「タスク」を読みます。
 
 1. テーブル「タスク」に、タスク作成で使う見出しのほか、`Contact__r.ReadyDate__c`（工事準備完了日）・`Body__c`（本文）・`Priority__c`（プライオリティ）・`AppointStatus__c`（アポイントステータス）・`LineStatus__c`（ラインステータス。仮の名前）も入れる
-2. `本アポ切替.bat` を動かす。Salesforce には繋がず、`取り込む本タスク_日付.csv` を書く（dry-run でも書く）
+2. `python main.py switch` を動かす。Salesforce には繋がず、`取り込む本タスク_日付.csv` を書く（dry-run でも書く）
 3. その CSV を「データインポートウィザード」でタスク2 に取り込む。**「既存レコードを更新」を選び、`Id` で突き合わせる**（新規で取り込むとタスクが増える）
 
 ## 初めて本番で動かす前に（本アポ切替）

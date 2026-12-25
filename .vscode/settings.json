@@ -29,10 +29,5 @@
   // テストは pytest。VS Code のテストパネルから実行できるようにする
   "python.testing.pytestEnabled": true,
   "python.testing.unittestEnabled": false,
-  "python.testing.pytestArgs": ["tests"],
-
-  // bat は CP932 で保存する（cmd.exe が CP932 として読むため。UTF-8 だと日本語が化ける）
-  "[bat]": {
-    "files.encoding": "shiftjis"
-  }
+  "python.testing.pytestArgs": ["tests"]
 }

@@ -1,12 +1,14 @@
 """エントリポイント。引数ですることを選ぶ。
 
-    python main.py create   タスク作成（src/create）
-    python main.py switch   本アポ切替（src/switch）
-    python main.py ids      社内で入れる内部 ID の調査（src/find_ids.py。読むだけ）
+    python main.py create            タスク作成（src/create）の dry-run
+    python main.py create --execute  タスクを本当に作る
+    python main.py switch            本アポ切替（src/switch）の dry-run
+    python main.py switch --execute  本当に切り替える
+    python main.py ids               社内で入れる内部 ID の調査（src/find_ids.py。読むだけ）
 
-既定は dry-run（Salesforce に何も書き込まず、判定をログと結果の CSV に出すだけ）。
-CSV の結果「未送信」を確かめてから、``config.ini`` の ``DRY_RUN``（タスク作成）・
-``SWITCH_DRY_RUN``（本アポ切替）を false にする。
+``--execute`` を付けなければ dry-run（Salesforce に何も書き込まず、判定をログと結果の CSV に
+出すだけ）。CSV の結果「未送信」を確かめてから ``--execute`` を付ける。設定ファイルに置かないのは、
+戻し忘れて、毎日動いているのに何も作られない・試すつもりで本当に作る、を防ぐため。
 
 Salesforce に断られたタスク（結果「失敗」）が 1 件でもあれば、最後まで動かしたうえで
 終了コード 1 で終わる（RPA から呼んだときに、成功と見分けられるように）。
@@ -16,7 +18,8 @@ Salesforce に断られたタスク（結果「失敗」）が 1 件でもあれ
 import logging
 import sys
 
-from comken import comken_logger, config, dry_run
+from comken import comken_logger, dry_run
+from comken.core.timer import Timer
 from comken.exceptions import ComkenError, ConfigCreatedError
 
 from src.create.run import run as run_create
@@ -29,18 +32,14 @@ logger = logging.getLogger(__name__)
 
 def create() -> int:
     """タスク作成。断られたタスクがあれば 1、無ければ 0。"""
-    # DRY_RUN が true の間は、この中では Salesforce に何も書き込まれない
-    with dry_run(config.RUN.DRY_RUN):
-        result = run_create()
+    result = run_create()
     failed = sum(row.outcome == Outcome.REJECTED for row in result)
     return _exit_code(failed, "ほかは作りました")
 
 
 def switch() -> int:
     """本アポ切替。断られたタスクがあれば 1、無ければ 0。"""
-    # SWITCH_DRY_RUN が true の間は、この中では Salesforce に何も書き込まれない
-    with dry_run(config.RUN.SWITCH_DRY_RUN):
-        result = run_switch()
+    result = run_switch()
     failed = sum(row.outcome == Outcome.REJECTED for row in result)
     return _exit_code(failed, "ほかは変えました")
 
@@ -51,22 +50,35 @@ def ids() -> int:
     return 0
 
 
-# 引数 → すること
-COMMANDS = {"create": create, "switch": switch, "ids": ids}
+# 引数 →（ログに出す名前, すること）
+COMMANDS = {
+    "create": ("タスク作成", create),
+    "switch": ("本アポ切替", switch),
+    "ids": ("内部 ID の調査", ids),
+}
+# 本当に Salesforce を変えるときだけ付ける引数
+EXECUTE = "--execute"
 
 
 def main(argv: list[str]) -> int:
     """引数で選んだ方を動かし、終了コードを返す。"""
+    command, options = argv[0] if argv else "", argv[1:]
     # 引数が無い・違うときは、何も動かさず、使い方を出して終了コード 2 で終わる
-    if len(argv) != 1 or argv[0] not in COMMANDS:
+    # （--execute の書き間違いを dry-run で動かすと、作ったつもりで何も作られない）
+    if command not in COMMANDS or options not in ([], [EXECUTE]):
         logger.error(
             "引数が違います: %s\n"
             "使い方: python main.py create（タスク作成） / python main.py switch（本アポ切替）"
-            " / python main.py ids（内部 ID の調査）",
+            " / python main.py ids（内部 ID の調査）\n"
+            "create と switch は、最後に --execute を付けたときだけ本当に Salesforce を変えます",
             " ".join(argv) or "（無し）",
         )
         return 2
-    return COMMANDS[argv[0]]()
+    name, run_command = COMMANDS[command]
+    # --execute が無ければ、この中では Salesforce に何も書き込まれない。
+    # かかった時間は、途中で止まったときもログに出る
+    with dry_run(options != [EXECUTE]), Timer(f"{name}にかかった時間"):
+        return run_command()
 
 
 def _exit_code(failed: int, others: str) -> int:

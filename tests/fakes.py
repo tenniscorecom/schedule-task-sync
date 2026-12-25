@@ -227,7 +227,6 @@ def write_config(
     folder: Path,
     *,
     name: str = "config.ini",
-    dry_run: str = "true",
     sandbox: str = "true",
     read_from_excel: str = "false",
     excel_path: str = "./salesforce.xlsx",
@@ -243,9 +242,6 @@ def write_config(
     """
     path = folder / name
     path.write_text(
-        "[RUN]\n"
-        f"DRY_RUN = {dry_run}\n"
-        "\n"
         "[SALESFORCE]\n"
         f"SANDBOX = {sandbox}\n"
         f"READ_FROM_EXCEL = {read_from_excel}\n"
