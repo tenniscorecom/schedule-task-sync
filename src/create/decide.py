@@ -104,7 +104,8 @@ def decide(
     日程調整依頼のタスクを作らない。
 
     見るタスクは、連携キーが同じものと、旧連携キーでタスクのカスタマーコードがお客様ID の
-    ものだけ（ほかのタスクは別の案件のもの）。
+    もの。先に片付けるタスクは、連携キーが空でお客様ID が同じものも見る
+    （連携キーに別の案件の番号が入っているタスクは、どちらでも見ない）。
     """
     # ── 1. 連携キーを作れない案件 ──
     # 連携キーは受付番号 10 桁で始まる。桁が違うと、作ったタスクを次の実行で見つけられず
@@ -114,20 +115,21 @@ def decide(
 
     # この案件のタスク: 連携キーが同じもの
     key_tasks = [task for task in tasks if task.key == job.link_key]
-    # 旧連携キーで、タスクのカスタマーコードがこのお客様ID のもの。お客様ID が空なら、
+    # タスクのカスタマーコードがこのお客様ID のもの。お客様ID が空なら、
     # どれがこのお客様のものか分からないので無しとする
-    old_key_tasks = (
-        [task for task in tasks if task.key == OLD_KEY and task.customer_id == job.customer_id]
-        if job.customer_id
-        else []
+    customer_tasks = (
+        [task for task in tasks if task.customer_id == job.customer_id] if job.customer_id else []
     )
+    old_key_tasks = [task for task in customer_tasks if task.key == OLD_KEY]
+    # 住所確認などはレコードタイプが違い、連携キーを持たない
+    no_key_tasks = [task for task in customer_tasks if not task.key]
 
     # ── 2・3. タスクがもうある案件 ──
     if found := _find_existing(job, key_tasks, old_key_tasks, subjects):
         return found
 
     # ── 4. 先に片付けるタスクが動いている案件 ──
-    if found := _find_blocking_task(key_tasks + old_key_tasks):
+    if found := _find_blocking_task(key_tasks + old_key_tasks + no_key_tasks):
         return found
 
     # ── 5・6. タスクは無いが、作らない決まりの案件 ──
@@ -177,8 +179,9 @@ def _find_existing(
 
 
 def _find_blocking_task(tasks: list[Task]) -> Decision | None:
-    """この案件のタスク（連携キーが同じか、旧連携キーで同じお客様ID）に、先に片付ける
-    タスクがあれば、その判定を返す。条件は src/create/blocking.py の表にある。
+    """渡したタスクに、先に片付けるタスクがあれば、その判定を返す。
+
+    条件は src/create/blocking.py の表にある。
     """
     for task in tasks:
         for rule in BLOCKING_RULES:

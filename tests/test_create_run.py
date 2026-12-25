@@ -368,11 +368,25 @@ class TestBlockingTask:
 
         assert _status(result, "0123456789") == Status.BLOCKED
 
-    @pytest.mark.parametrize("key", ["", "111111111101"])
-    def test_blocking_task_with_other_key_does_not_stop(self, setup, key) -> None:
-        """同じお客様でも、連携キーが別の案件のものか空の電話コンサルは見ない。"""
+    @pytest.mark.parametrize(
+        ("customer", "expected"), [("C1", Status.BLOCKED), ("C9", Status.CREATED)]
+    )
+    def test_blocking_task_without_key_is_found_by_customer(
+        self, setup, customer, expected
+    ) -> None:
+        """住所確認などは連携キーが無いので、お客様ID が同じなら止める。"""
         salesforce = FakeSalesforce(
-            tasks=[task("T1", key, "C1", subject="電話コンサル", status="対応中")],
+            tasks=[task("T1", "", customer, subject="住所確認", status="対応中")],
+            contacts=[CON1],
+        )
+        result = setup([job("0123456789", "C1")], salesforce)
+
+        assert _status(result, "0123456789") == expected
+
+    def test_blocking_task_with_other_key_does_not_stop(self, setup) -> None:
+        """同じお客様でも、連携キーが別の案件のものの電話コンサルは見ない。"""
+        salesforce = FakeSalesforce(
+            tasks=[task("T1", "111111111101", "C1", subject="電話コンサル", status="対応中")],
             contacts=[CON1],
         )
         result = setup([job("0123456789", "C1")], salesforce)
@@ -884,6 +898,7 @@ class TestReadFromExcel:
                 task("T1", "012345678901", "C1"),
                 task("T2", OLD_KEY, "C2", subject="日程調整依頼（回線）"),
                 task("T3", OLD_KEY, "C4", subject="電話コンサル", status="対応中"),
+                task("T4", "", "C5", subject="住所確認", status="対応中"),
             ],
             contacts=[CON1, {"Id": "CON3", "CustomerCode": "C3"}],
         )
@@ -894,10 +909,12 @@ class TestReadFromExcel:
                 job("1111111111", "C2"),
                 job("2222222222", "C3"),
                 job("3333333333", "C4"),
+                job("4444444444", "C5"),
             ],
             salesforce,
         )
 
+        assert _status(result, "4444444444") == Status.BLOCKED
         assert _status(result, "0123456789") == Status.MATCHED_BY_KEY
         assert _status(result, "1111111111") == Status.MATCHED_BY_CUSTOMER
         assert _status(result, "2222222222") == Status.TO_CREATE

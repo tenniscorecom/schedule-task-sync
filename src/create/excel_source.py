@@ -48,13 +48,13 @@ class ExcelSource:
             if cell_date(row[Task2.CREATED_DATE], Task2.TABLE, Task2.CREATED_DATE, number)
             >= created_since
         ]
-        # 毎回全部をなめると遅いので、連携キーと、旧連携キーのタスクのお客様ID で引けるようにする
+        # 毎回全部をなめると遅いので、連携キーと、連携キーが旧か空のタスクのお客様ID で引く
         self._by_key: dict[str, list[Task]] = {}
-        self._old_by_customer: dict[str, list[Task]] = {}
+        self._by_customer: dict[str, list[Task]] = {}
         for task in tasks:
             self._by_key.setdefault(task.key, []).append(task)
-            if task.key == OLD_KEY and task.customer_id:
-                self._old_by_customer.setdefault(task.customer_id, []).append(task)
+            if task.key in (OLD_KEY, "") and task.customer_id:
+                self._by_customer.setdefault(task.customer_id, []).append(task)
         # お客様ID → コンタクトの Id の一覧（API から読むときと同じ形）
         self._contacts: dict[str, list[str]] = {}
         for row in contact_rows:
@@ -62,7 +62,7 @@ class ExcelSource:
             self._contacts.setdefault(code, []).append(str(row["Id"]))
 
     def find_tasks(self, link_keys: Iterable[str], customer_ids: list[str]) -> list[Task]:
-        """連携キーが同じタスクと、旧連携キーでカスタマーコードがお客様ID のタスク。
+        """連携キーが同じタスクと、連携キーが旧連携キーか空で、カスタマーコードがお客様ID のタスク。
 
         しぼり方は src/create/find_tasks.py の find_tasks と同じ。
         """
@@ -71,7 +71,7 @@ class ExcelSource:
             for task in self._by_key.get(key, []):
                 found[task.task_id] = task
         for customer_id in customer_ids:
-            for task in self._old_by_customer.get(customer_id, []):
+            for task in self._by_customer.get(customer_id, []):
                 found[task.task_id] = task
         return list(found.values())
 

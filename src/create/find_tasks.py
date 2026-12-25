@@ -56,8 +56,9 @@ def find_tasks(
     *,
     created_days: int,
 ) -> list[Task]:
-    """連携キーが同じタスクと、旧連携キーでカスタマーコードがお客様ID のタスクを、件名を問わず取る。
+    """案件ごとの判定に使うタスクを、件名を問わず取る。
 
+    連携キーが同じタスクと、連携キーが旧連携キーか空で、カスタマーコードがお客様ID のタスク。
     見るのは、作成日が ``created_days`` 日前から今日までのタスクだけ（config.ini の
     [SALESFORCE] TASK_CREATED_DAYS）。``customer_ids`` は空でないお客様ID
     （空を除くのは呼ぶ側で 1 回だけ）。
@@ -67,9 +68,11 @@ def find_tasks(
         f"{Task2.LINK_KEY} IN ({soql_list(list(batch))})"
         for batch in batched(dict.fromkeys(link_keys), IN_BATCH_SIZE, strict=False)
     ]
-    # 連携キーを入れられなかった昔のタスクは、旧連携キーとカスタマーコードで探す
+    # 連携キーで案件が分からないタスクは、カスタマーコードで探す。旧連携キーは昔のタスク、
+    # 空は連携キーを持たないレコードタイプのタスク（住所確認など）
     where_clauses += [
-        f"{Task2.LINK_KEY} = '{OLD_KEY}' AND {Task2.CUSTOMER_CODE} IN ({soql_list(list(batch))})"
+        f"({Task2.LINK_KEY} = '{OLD_KEY}' OR {Task2.LINK_KEY} = null)"
+        f" AND {Task2.CUSTOMER_CODE} IN ({soql_list(list(batch))})"
         for batch in batched(customer_ids, IN_BATCH_SIZE, strict=False)
     ]
     # 連携キーとお客様ID の両方で当たったタスクは 1 つにまとめる（Id → 行）

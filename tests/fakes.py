@@ -96,15 +96,15 @@ class FakeSalesforce:
             return
         assert f"FROM {Task2.OBJECT}\n" in soql
         keys = _in_values(soql, Task2.LINK_KEY)
-        # 旧連携キーのタスクは、旧連携キーの条件と一緒に聞いたときだけ、カスタマーコードで当たる
-        old_customers = (
-            _in_values(soql, Task2.CUSTOMER_CODE)
-            if f"{Task2.LINK_KEY} = '{OLD_KEY}' AND {Task2.CUSTOMER_CODE} IN (" in soql
-            else set()
+        # 旧連携キーと空のタスクは、その条件と一緒に聞いたときだけ、カスタマーコードで当たる
+        by_customer = (
+            f"({Task2.LINK_KEY} = '{OLD_KEY}' OR {Task2.LINK_KEY} = null)"
+            f" AND {Task2.CUSTOMER_CODE} IN ("
         )
+        customers = _in_values(soql, Task2.CUSTOMER_CODE) if by_customer in soql else set()
         for task in _recent_tasks(self.tasks, soql):
-            by_old_key = task["Key"] == OLD_KEY and task["CustomerCode"] in old_customers
-            if task["Key"] not in keys and not by_old_key:
+            found = task["Key"] in (OLD_KEY, "") and task["CustomerCode"] in customers
+            if task["Key"] not in keys and not found:
                 continue
             row = {"Id": task["Id"]}
             # SELECT に書いていない項目は返らない（書き忘れをテストで見つけるため）
