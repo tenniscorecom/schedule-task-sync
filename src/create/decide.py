@@ -7,8 +7,10 @@
 import re
 from typing import NamedTuple
 
+from comken.core.text import normalize
+
 from src.create.access import OLD_KEY, Job, Masters
-from src.create.blocking import BLOCKING_RULES
+from src.create.blocking import BLOCKING_RULES, BlockingRule
 from src.create.find_tasks import Task
 from src.result import Outcome
 
@@ -176,15 +178,36 @@ def _find_existing(
 
 def _find_blocking_task(tasks: list[Task]) -> Decision | None:
     """この案件のタスク（連携キーが同じか、旧連携キーで同じお客様ID）に、先に片付ける
-    タスクがあれば、その判定を返す。どれが当たるかは src/create/blocking.py の表で決まる。
+    タスクがあれば、その判定を返す。条件は src/create/blocking.py の表にある。
     """
     for task in tasks:
         for rule in BLOCKING_RULES:
-            if rule.matches(task):
-                reason = f"件名「{task.subject}」・状況「{task.status}」"
-                if rule.body:
-                    # 内容でも見分けたときは、その言葉も出す（件名だけでは理由が分からない）
-                    reason += f"・内容に「{rule.body}」"
+            if (found := _match_rule(rule, task)) is not None:
+                reason = "・".join([f"件名「{task.subject}」", f"状況「{task.status}」", *found])
                 return Decision(Status.BLOCKED, reason, task.task_id)
     # 先に片付けるタスクは見つからなかった
     return None
+
+
+def _match_rule(rule: BlockingRule, task: Task) -> list[str] | None:
+    """タスクが表の 1 行に当たれば、項目で見つけた言葉の説明（無ければ空の一覧）を返す。
+
+    当たらなければ None。
+    """
+    if task.status not in [normalize(status) for status in rule.statuses]:
+        return None
+    if rule.subject and _find_word(rule.subject, task.subject) is None:
+        return None
+    found = []
+    for name, words in rule.contains.items():
+        word = _find_word(words, task.fields[name])
+        if word is None:
+            return None
+        # 件名だけでは理由が分からないので、どの項目のどの言葉に当たったかを残す
+        found.append(f"{name} に「{word}」")
+    return found
+
+
+def _find_word(words: list[str], text: str) -> str | None:
+    """文の中にある最初の言葉（全角・半角の違いは問わない）。無ければ None。"""
+    return next((word for word in words if normalize(word) in text), None)

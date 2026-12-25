@@ -101,10 +101,10 @@ class FakeSalesforce:
             for field, value in (
                 (Task2.LINK_KEY, task["Key"]),
                 (Task2.SUBJECT, task["Subject"]),
-                (Task2.BODY, task["Body"]),
                 (Task2.STATUS, task["Status"]),
                 (Task2.CONTACT, task["Contact"]),
                 (Task2.CUSTOMER_CODE, task["CustomerCode"]),
+                *((name, value) for name, value in task.items() if name.endswith("__c")),
             ):
                 if field in select:
                     row[field] = value
@@ -174,22 +174,22 @@ def task(
     contact: str = "CON9",
     status: str = "",
     created: str = "",
-    body: str = "",
+    fields: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """偽の Salesforce に置くタスク。contact を空にすると、コンタクトが紐付いていないタスク。
 
     created（作成日時）を省くと今日に作ったタスク。
+    fields は、作らない条件の表に書いた項目（API 名 → 値）。
     """
     return {
         "Id": task_id,
         "Subject": subject,
-        "Body": body,
         "Key": key,
         "Contact": contact,
         "CustomerCode": customer,  # タスク自身のカスタマーコード
         "Status": status,
         "Created": created or today().isoformat() + "T00:00:00.000Z",
-    }
+    } | (fields or {})
 
 
 def _master(master: Master, pairs: dict[str, object]) -> Table:
@@ -319,7 +319,6 @@ def write_salesforce_excel(
         "Id": "Id",
         Task2.LINK_KEY: "Key",
         Task2.SUBJECT: "Subject",
-        Task2.BODY: "Body",
         Task2.STATUS: "Status",
         Task2.CONTACT: "Contact",
         Task2.CUSTOMER_CODE: "CustomerCode",
@@ -335,7 +334,7 @@ def write_salesforce_excel(
         sheet = book.create_sheet(name)
         sheet.append(columns)
         for row in rows:
-            sheet.append([row[keys[column]] for column in columns])
+            sheet.append([row[keys.get(column, column)] for column in columns])
         last = sheet.cell(row=max(len(rows) + 1, 2), column=len(columns)).coordinate
         sheet.add_table(ExcelTable(displayName=name, ref=f"A1:{last}"))
     book.save(path)

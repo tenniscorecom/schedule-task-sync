@@ -39,10 +39,10 @@ class ExcelSource:
                 task_id=str(row["Id"]),
                 key=str(row[Task2.LINK_KEY]).strip(),
                 subject=normalize(row[Task2.SUBJECT]),
-                body=normalize(row[Task2.BODY]),
                 status=normalize(row[Task2.STATUS]),
                 has_contact=bool(row[Task2.CONTACT]),
                 customer_id=normalize(row[Task2.CUSTOMER_CODE]),
+                fields={name: normalize(row[name]) for name in TASK_FIELDS},
             )
             for number, row in enumerate(task_rows, start=2)
             if cell_date(row[Task2.CREATED_DATE], Task2.TABLE, Task2.CREATED_DATE, number)

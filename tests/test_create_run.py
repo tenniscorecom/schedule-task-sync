@@ -8,6 +8,7 @@ import datetime as dt
 import logging
 import re
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 from comken import dry_run
@@ -17,6 +18,7 @@ from comken.exceptions import ComkenError, SalesforceError, SalesforceInsertStop
 from comken.toolbox.csv import CSV
 
 import src.create.decide as decide_module
+import src.create.excel_source as excel_module
 import src.create.find_tasks as salesforce_module
 import src.create.new_task as new_task_module
 import src.create.run as run_module
@@ -260,59 +262,90 @@ class TestBlockingTask:
         assert _status(result, "0123456789") == Status.BLOCKED
         assert salesforce.inserted == []
 
+    # 作らない条件の表。Memo__c は、判定でほかに使っていない項目の代わり
+    RULES: ClassVar = [
+        BlockingRule(subject=["種類A", "種類B"]),
+        BlockingRule(
+            subject=["種類A"], statuses=["完了"], contains={Task2.BODY: ["ＡＢＣ済み", "確認済み"]}
+        ),
+        BlockingRule(statuses=["保留"], contains={Task2.BODY: ["折り返し"], "Memo__c": ["夜間"]}),
+    ]
+
+    def _use_rules(self, monkeypatch) -> None:
+        fields = salesforce_module.task_fields(self.RULES)
+        monkeypatch.setattr(decide_module, "BLOCKING_RULES", self.RULES)
+        monkeypatch.setattr(salesforce_module, "TASK_FIELDS", fields)
+        monkeypatch.setattr(excel_module, "TASK_FIELDS", fields)
+        monkeypatch.setattr(excel_module, "TASK_COLUMNS", [*fields, Task2.CREATED_DATE])
+
     @pytest.mark.parametrize(
-        ("subject", "body", "status", "expected"),
+        ("subject", "status", "body", "memo", "expected"),
         [
-            # 状況は種類ごとに違う
-            ("種類A", "", "対応中", Status.BLOCKED),
-            ("種類A", "", "保留", Status.CREATED),
-            ("種類B", "", "保留", Status.BLOCKED),
-            ("種類B", "", "対応中", Status.CREATED),
-            # 内容だけで見分ける種類（表の全角は半角にそろえて比べる）
-            ("連絡", "至急\nABC確認です", "対応中", Status.BLOCKED),
-            ("連絡", "", "対応中", Status.CREATED),
-            # 件名と内容の両方を書いた種類は、両方に当たるときだけ
-            ("種類C", "折り返し", "対応中", Status.BLOCKED),
-            ("種類C", "", "対応中", Status.CREATED),
-            ("連絡", "折り返し", "対応中", Status.CREATED),
-            # 状況を書かない種類は標準。完了は、内容に言葉がある行に当たるときだけ止まる
-            ("種類D", "", "未着手", Status.BLOCKED),
-            ("種類D", "", "完了", Status.CREATED),
-            ("種類D", "聞き取り済み", "完了", Status.BLOCKED),
+            # 件名はどれかに当たればよい。状況を書かない行は標準
+            ("種類A", "対応中", "", "", Status.BLOCKED),
+            ("種類B", "未着手", "", "", Status.BLOCKED),
+            ("種類C", "対応中", "", "", Status.CREATED),
+            # 完了は、内容にどれかの言葉があるときだけ（全角・半角は問わない）
+            ("種類A", "完了", "", "", Status.CREATED),
+            ("種類A", "完了", "至急\nABC済み", "", Status.BLOCKED),
+            ("種類A", "完了", "確認済みです", "", Status.BLOCKED),
+            ("種類B", "完了", "確認済みです", "", Status.CREATED),
+            # 件名を書かない行。項目を 2 つ書いたら、両方に当たるときだけ
+            ("連絡", "保留", "折り返し", "夜間希望", Status.BLOCKED),
+            ("連絡", "保留", "折り返し", "", Status.CREATED),
+            ("連絡", "保留", "", "夜間希望", Status.CREATED),
         ],
     )
-    def test_each_rule_has_its_own_conditions(
-        self, setup, monkeypatch, subject, body, status, expected
-    ) -> None:
-        rules = [
-            BlockingRule(subject="種類A", statuses=["対応中"]),
-            BlockingRule(subject="種類B", statuses=["保留"]),
-            BlockingRule(body="ＡＢＣ確認", statuses=["対応中"]),
-            BlockingRule(subject="種類C", body="折り返し", statuses=["対応中"]),
-            BlockingRule(subject="種類D"),
-            BlockingRule(subject="種類D", body="聞き取り済み", statuses=["完了"]),
-        ]
-        monkeypatch.setattr(decide_module, "BLOCKING_RULES", rules)
+    def test_rule_table(self, setup, monkeypatch, subject, status, body, memo, expected) -> None:
+        self._use_rules(monkeypatch)
+        fields = {Task2.BODY: body, "Memo__c": memo}
         salesforce = FakeSalesforce(
-            tasks=[task("T1", OLD_KEY, "C1", subject=subject, status=status, body=body)],
+            tasks=[task("T1", OLD_KEY, "C1", subject=subject, status=status, fields=fields)],
             contacts=[CON1],
         )
         result = setup([job("0123456789", "C1")], salesforce)
 
         assert _status(result, "0123456789") == expected
 
-    def test_reason_shows_word_in_body(self, setup, monkeypatch) -> None:
-        """内容で見分けたときは、件名だけでは分からないので、当たった言葉も理由に出す。"""
-        rules = [BlockingRule(body="折り返し", statuses=["対応中"])]
-        monkeypatch.setattr(decide_module, "BLOCKING_RULES", rules)
+    def test_reason_shows_field_and_word(self, setup, monkeypatch) -> None:
+        """件名だけでは理由が分からないので、どの項目のどの言葉に当たったかも出す。"""
+        self._use_rules(monkeypatch)
+        fields = {Task2.BODY: "確認済みです", "Memo__c": ""}
         salesforce = FakeSalesforce(
-            tasks=[task("T1", OLD_KEY, "C1", subject="連絡", status="対応中", body="折り返し待ち")],
+            tasks=[task("T1", OLD_KEY, "C1", subject="種類A", status="完了", fields=fields)],
             contacts=[CON1],
         )
         result = setup([job("0123456789", "C1")], salesforce)
 
         reason = _row(result, "0123456789").reason
-        assert reason == "件名「連絡」・状況「対応中」・内容に「折り返し」"
+        assert reason == f"件名「種類A」・状況「完了」・{Task2.BODY} に「確認済み」"
+
+    def test_rule_table_works_from_excel(self, setup, tmp_path, monkeypatch) -> None:
+        self._use_rules(monkeypatch)
+        fields = {Task2.BODY: "折り返し", "Memo__c": "夜間希望"}
+        tasks = [task("T1", OLD_KEY, "C1", subject="連絡", status="保留", fields=fields)]
+        path = write_salesforce_excel(tmp_path / "salesforce.xlsx", tasks, [CON1])
+        config = write_config(
+            tmp_path, name="excel.ini", read_from_excel="true", excel_path=str(path)
+        )
+        monkeypatch.setattr(run_module, "config", config)
+        result = setup([job("0123456789", "C1")], FakeSalesforce(tasks=[], contacts=[]))
+
+        assert _status(result, "0123456789") == Status.BLOCKED
+
+    @pytest.mark.parametrize(
+        "conditions",
+        [
+            {"subject": "電話コンサル"},
+            {"subject": ["電話コンサル"], "statuses": "完了"},
+            {"contains": {"Memo__c": "夜間"}},
+            {"statuses": ["完了"]},
+        ],
+    )
+    def test_mistake_in_rule_table_stops(self, conditions) -> None:
+        """[ ] を忘れた行・状況だけの行は、関係ないタスクに当たるので止まる。"""
+        with pytest.raises(ComkenError, match="blocking"):
+            BlockingRule(**conditions)
 
     def test_empty_customer_id_does_not_match_task_without_contact(self, setup) -> None:
         """お客様ID が空の案件を、コンタクトの無いタスク（カスタマーコードも空）と取り違えない。"""

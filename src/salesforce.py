@@ -36,6 +36,8 @@ class Task2:
     # ── タスク作成が、作るタスクだけに入れる項目 ──
     WORK_CONTENTS = "WorkContents__c"  # 作業内容
     RECORD_TYPE_ID = "RecordTypeId"  # レコードタイプ
+    # ── 作らない条件の表（src/create/blocking.py）だけで見る項目は、ここに足す ──
+    # 例: MEMO = "Memo__c"  → 表には Task2.MEMO と書く
     # API が使えない間に読む Excel の、テーブル名（「テーブル デザイン」で付ける名前）
     TABLE = "タスク"
 

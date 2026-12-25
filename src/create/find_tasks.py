@@ -8,22 +8,31 @@ from comken.core.text import normalize
 from comken.toolbox.salesforce.client import SalesforceBase
 
 from src.create.access import OLD_KEY
+from src.create.blocking import BLOCKING_RULES, BlockingRule
 from src.salesforce import Contact, Task2, soql_list
 
 # 1 回の SOQL に並べる連携キー・お客様ID の数。500 件を 1 回に並べると URL が長すぎて
 # 断られることがある
 IN_BATCH_SIZE = 200
+
+
+def task_fields(rules: list[BlockingRule]) -> list[str]:
+    """タスク2 から取る項目。作らない条件の表（src/create/blocking.py）に書いた項目も足す。"""
+    fields = [
+        "Id",
+        Task2.LINK_KEY,
+        Task2.SUBJECT,
+        Task2.STATUS,
+        Task2.CONTACT,
+        Task2.CUSTOMER_CODE,
+    ]
+    # 同じ項目を 2 回書くと SOQL が断られるので、順番を保ったまま重複を除く
+    return list(dict.fromkeys(fields + [name for rule in rules for name in rule.contains]))
+
+
 # 取る項目。SOQL の SELECT にも、Excel から読むときに要る見出しにも、この一覧を使う
 # （足すのはここだけ。src/create/excel_source.py も同じ一覧を見る）
-TASK_FIELDS = [
-    "Id",
-    Task2.LINK_KEY,
-    Task2.SUBJECT,
-    Task2.BODY,
-    Task2.STATUS,
-    Task2.CONTACT,
-    Task2.CUSTOMER_CODE,
-]
+TASK_FIELDS = task_fields(BLOCKING_RULES)
 CONTACT_FIELDS = ["Id", Contact.CUSTOMER_CODE]
 
 
@@ -34,10 +43,10 @@ class Task:
     task_id: str
     key: str  # 連携キー
     subject: str
-    body: str  # タスクの内容（本文）
     status: str  # タスクの状況（対応中・未着手など）
     has_contact: bool  # コンタクトが紐付いているか
     customer_id: str  # タスクのカスタマーコード
+    fields: dict[str, str]  # 取った項目の API 名 → 値（作らない条件の表で使う）
 
 
 def find_tasks(
@@ -77,10 +86,10 @@ WHERE {Task2.CREATED_DATE} = LAST_N_DAYS:{created_days} AND ({where})
             task_id=str(row["Id"]),
             key=str(row.get(Task2.LINK_KEY, "")).strip(),
             subject=normalize(row.get(Task2.SUBJECT)),
-            body=normalize(row.get(Task2.BODY)),
             status=normalize(row.get(Task2.STATUS)),
             has_contact=bool(row.get(Task2.CONTACT)),
             customer_id=normalize(row.get(Task2.CUSTOMER_CODE)),
+            fields={name: normalize(row.get(name)) for name in TASK_FIELDS},
         )
         for row in rows.values()
     ]
