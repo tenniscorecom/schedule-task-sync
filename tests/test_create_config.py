@@ -106,7 +106,7 @@ class TestExitCode:
 
 
 def test_time_is_logged_even_when_stopped(monkeypatch, caplog) -> None:
-    """かかった時間は、途中で止まったときもログに出る。"""
+    """始めたことと、かかった時間は、途中で止まったときもログに出る。"""
 
     def stop() -> list:
         raise ComkenError("止まった")
@@ -115,6 +115,7 @@ def test_time_is_logged_even_when_stopped(monkeypatch, caplog) -> None:
     with caplog.at_level("INFO"), pytest.raises(ComkenError):
         main_module.main(["create"])
 
+    assert "タスク作成を始めます" in caplog.text
     assert "タスク作成にかかった時間: " in caplog.text
 
 

@@ -75,6 +75,8 @@ def main(argv: list[str]) -> int:
         )
         return 2
     name, run_command = COMMANDS[command]
+    # 開始も出す。終わりだけだと、固まったときにどこまで動いたか分からない
+    logger.info("%sを始めます", name)
     # --execute が無ければ、この中では Salesforce に何も書き込まれない。
     # かかった時間は、途中で止まったときもログに出る
     with dry_run(options != [EXECUTE]), Timer(f"{name}にかかった時間"):
