@@ -246,17 +246,28 @@ class TestMatchByOldKey:
         assert _status(result, "0123456789") == Status.CREATED
 
 
-class TestConsultTask:
-    """電話コンサルが動いているお客様には、日程調整依頼を作らない。"""
+class TestBlockingTask:
+    """先に片付けるタスク（電話コンサルなど）が動いている案件には、日程調整依頼を作らない。"""
 
-    def test_consult_in_progress_is_not_created(self, setup) -> None:
+    def test_blocking_task_in_progress_is_not_created(self, setup) -> None:
         salesforce = FakeSalesforce(
             tasks=[task("T1", OLD_KEY, "C1", subject="電話コンサル", status="対応中")],
             contacts=[CON1],
         )
         result = setup([job("0123456789", "C1")], salesforce)
 
-        assert _status(result, "0123456789") == Status.CONSULT_ACTIVE
+        assert _status(result, "0123456789") == Status.BLOCKED
+        assert salesforce.inserted == []
+
+    def test_every_word_in_config_stops(self, setup) -> None:
+        """BLOCKING に並べた 2 つ目の言葉でも止まる。"""
+        salesforce = FakeSalesforce(
+            tasks=[task("T1", OLD_KEY, "C1", subject="住所確認のお願い", status="未着手")],
+            contacts=[CON1],
+        )
+        result = setup([job("0123456789", "C1")], salesforce)
+
+        assert _status(result, "0123456789") == Status.BLOCKED
         assert salesforce.inserted == []
 
     def test_empty_customer_id_does_not_match_task_without_contact(self, setup) -> None:
@@ -271,17 +282,17 @@ class TestConsultTask:
 
         assert _status(result, "0123456789") == Status.NO_CONTACT
 
-    def test_consult_with_same_link_key_is_not_created(self, setup) -> None:
+    def test_blocking_task_with_same_link_key_is_not_created(self, setup) -> None:
         salesforce = FakeSalesforce(
             tasks=[task("T1", "012345678901", "C1", subject="電話コンサル", status="対応中")],
             contacts=[CON1],
         )
         result = setup([job("0123456789", "C1")], salesforce)
 
-        assert _status(result, "0123456789") == Status.CONSULT_ACTIVE
+        assert _status(result, "0123456789") == Status.BLOCKED
 
     @pytest.mark.parametrize("key", ["", "111111111101"])
-    def test_consult_with_other_key_does_not_stop(self, setup, key) -> None:
+    def test_blocking_task_with_other_key_does_not_stop(self, setup, key) -> None:
         """同じお客様でも、連携キーが別の案件のものか空の電話コンサルは見ない。"""
         salesforce = FakeSalesforce(
             tasks=[task("T1", key, "C1", subject="電話コンサル", status="対応中")],
@@ -291,17 +302,17 @@ class TestConsultTask:
 
         assert _status(result, "0123456789") == Status.CREATED
 
-    def test_consult_not_started_is_not_created(self, setup) -> None:
+    def test_blocking_task_not_started_is_not_created(self, setup) -> None:
         salesforce = FakeSalesforce(
             tasks=[task("T1", OLD_KEY, "C1", subject="電話コンサル", status="未着手")],
             contacts=[CON1],
         )
         result = setup([job("0123456789", "C1")], salesforce)
 
-        assert _status(result, "0123456789") == Status.CONSULT_ACTIVE
+        assert _status(result, "0123456789") == Status.BLOCKED
         assert salesforce.inserted == []
 
-    def test_finished_consult_is_created(self, setup) -> None:
+    def test_finished_blocking_task_is_created(self, setup) -> None:
         """電話コンサルが片付いたお客様には、いつもどおり作る。"""
         salesforce = FakeSalesforce(
             tasks=[task("T1", OLD_KEY, "C1", subject="電話コンサル", status="完了")],
@@ -311,7 +322,7 @@ class TestConsultTask:
 
         assert _status(result, "0123456789") == Status.CREATED
 
-    def test_consult_of_another_customer_does_not_stop(self, setup) -> None:
+    def test_blocking_task_of_another_customer_does_not_stop(self, setup) -> None:
         """別のお客様の電話コンサルは、この案件には影響しない。"""
         salesforce = FakeSalesforce(
             tasks=[task("T1", OLD_KEY, "C9", subject="電話コンサル", status="対応中")],
@@ -320,10 +331,10 @@ class TestConsultTask:
         result = setup([job("0123456789", "C1"), job("0123456780", "C9")], salesforce)
 
         assert _status(result, "0123456789") == Status.CREATED
-        assert _status(result, "0123456780") == Status.CONSULT_ACTIVE
+        assert _status(result, "0123456780") == Status.BLOCKED
 
-    def test_task_without_consult_in_subject_is_created(self, setup) -> None:
-        """対応中のタスクでも、件名が電話コンサルでなければ作る。"""
+    def test_task_without_blocking_word_is_created(self, setup) -> None:
+        """対応中のタスクでも、件名に BLOCKING の言葉が無ければ作る。"""
         salesforce = FakeSalesforce(
             tasks=[task("T1", OLD_KEY, "C1", subject="工事の相談", status="対応中")],
             contacts=[CON1],
@@ -332,7 +343,7 @@ class TestConsultTask:
 
         assert _status(result, "0123456789") == Status.CREATED
 
-    def test_existing_schedule_task_wins_over_consult(self, setup) -> None:
+    def test_existing_schedule_task_wins_over_blocking_task(self, setup) -> None:
         """日程調整依頼が既にあるときはそちらを先に結論にする。"""
         salesforce = FakeSalesforce(
             tasks=[
@@ -345,7 +356,7 @@ class TestConsultTask:
 
         assert _status(result, "0123456789") == Status.MATCHED_BY_KEY
 
-    def test_consult_wins_over_disabled_contractor(self, setup) -> None:
+    def test_blocking_task_wins_over_disabled_contractor(self, setup) -> None:
         """マスタで無効より先に、電話コンサルの判定を出す。"""
         FakeAccess.tables[LEAD_DAYS_MASTER.table] = contractor_master({"委託A": (15, False)})
         salesforce = FakeSalesforce(
@@ -354,7 +365,7 @@ class TestConsultTask:
         )
         result = setup([job("0123456789", "C1")], salesforce)
 
-        assert _status(result, "0123456789") == Status.CONSULT_ACTIVE
+        assert _status(result, "0123456789") == Status.BLOCKED
 
     def test_reason_shows_subject_and_status(self, setup) -> None:
         salesforce = FakeSalesforce(
@@ -813,7 +824,7 @@ class TestReadFromExcel:
         assert _status(result, "0123456789") == Status.MATCHED_BY_KEY
         assert _status(result, "1111111111") == Status.MATCHED_BY_CUSTOMER
         assert _status(result, "2222222222") == Status.TO_CREATE
-        assert _status(result, "3333333333") == Status.CONSULT_ACTIVE
+        assert _status(result, "3333333333") == Status.BLOCKED
         # Salesforce には繋がない（聞かない・作らない）
         assert salesforce.soqls == []
         assert salesforce.inserted == []

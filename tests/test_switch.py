@@ -466,7 +466,7 @@ def test_subject_made_by_task_creation_is_switched(setup, work):
     """config.ini.example のとおりなら、タスク作成が作った件名は、そのまま切り替えの対象になる。"""
     setup()
     words = run_module.config.SUBJECT
-    subjects = Subjects(words.SCHEDULE, {work: getattr(words, work)}, words.CONSULT, words.NEW)
+    subjects = Subjects(words.SCHEDULE, {work: getattr(words, work)}, words.BLOCKING, words.NEW)
     subject = subjects.new_subject(work)
     salesforce = setup(_task("T1", subject=subject))
 

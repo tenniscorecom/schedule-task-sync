@@ -222,6 +222,7 @@ def write_config(
     created_days: str = "30",
     body_extra: str = "",
     new_subject: str = "{日程調整}（{工事}）",
+    blocking: str = "[電話コンサル, 住所確認]",
 ) -> Config:
     """テスト用の config.ini を書いて、読み込んだ Config を返す。
 
@@ -250,7 +251,7 @@ def write_config(
         f"SCHEDULE = {SUBJECT}\n"
         "LINE = 回線\n"
         "TV = 光テレビ\n"
-        "CONSULT = 電話コンサル\n"
+        f"BLOCKING = {blocking}\n"
         f"NEW = {new_subject}\n"
         "\n"
         "[NEW_TASK]\n"

@@ -19,6 +19,7 @@ from functools import partial
 from comken import config
 from comken.core.dates import today
 from comken.exceptions import (
+    ComkenError,
     SalesforceInsertError,
     SalesforceInsertStoppedError,
     SalesforceRequestError,
@@ -64,10 +65,16 @@ def run() -> list[Judgement]:
     """案件とタスクを突き合わせ、足りないタスクを作り、案件ごとの判定を返す。"""
     # ── 0. 止まる原因は、Access を読む前にまとめて確かめる ──
     # （出力先・CSV・Excel の中身・Salesforce へのログイン。途中で止まると読み直しになる）
+    if not isinstance(config.SUBJECT.BLOCKING, list):
+        # [ ] が無いと 1 文字ずつの言葉と見なされ、関係ないタスクでも作るのをやめてしまう
+        raise ComkenError(
+            "config.ini の [SUBJECT] BLOCKING が一覧になっていません。\n"
+            "対処: BLOCKING = [電話コンサル, 住所確認] のように [ ] で囲んでください。"
+        )
     subjects = Subjects(
         schedule=config.SUBJECT.SCHEDULE,
         words={LINE_WORK: config.SUBJECT.LINE, TV_WORK: config.SUBJECT.TV},
-        consult=config.SUBJECT.CONSULT,
+        blocking=config.SUBJECT.BLOCKING,
         new_format=config.SUBJECT.NEW,
     )
     # 本文の後ろに付ける文（空でもよい）

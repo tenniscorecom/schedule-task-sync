@@ -1,6 +1,7 @@
 """案件 1 件に、日程調整依頼タスクを作るかどうかを決める（README の「判定」の表と同じ順）。
 
-電話コンサルが対応中か未着手のお客様には、日程調整依頼のタスクを作らない。
+先に片付けるタスク（電話コンサル・住所確認など）が対応中か未着手の案件には、
+日程調整依頼のタスクを作らない。
 """
 
 import re
@@ -10,8 +11,8 @@ from src.create.access import OLD_KEY, Job, Masters
 from src.create.find_tasks import Task
 from src.result import Outcome
 
-# 電話コンサルのタスクがこの状況なら、日程調整依頼のタスクは作らない
-CONSULT_ACTIVE_STATUSES = frozenset({"対応中", "未着手"})
+# 先に片付けるタスク（件名は config.ini の BLOCKING）がこの状況なら、日程調整依頼のタスクは作らない
+BLOCKING_STATUSES = frozenset({"対応中", "未着手"})
 
 
 class Subjects(NamedTuple):
@@ -19,7 +20,7 @@ class Subjects(NamedTuple):
 
     schedule: str  # 日程調整依頼のタスクの件名にある言葉
     words: dict[str, str]  # 工事 → 件名でどちらの工事かを見分ける言葉（回線・光テレビ）
-    consult: str  # 電話コンサルのタスクの件名にある言葉
+    blocking: list[str]  # 先に片付けるタスクの件名にある言葉（電話コンサル・住所確認など）
     new_format: str  # 作るタスクの件名。{日程調整} と {工事} が上の言葉になる
 
     def new_subject(self, work_type: str) -> str:
@@ -36,7 +37,7 @@ class Status:
     KEY_WITHOUT_CONTACT = "要確認（連携キーのタスクにコンタクトが無い）"
     MATCHED_BY_CUSTOMER = "作成済み（旧連携キー）"
     UNCLEAR_SUBJECT = "要確認（件名から回線か光テレビか分からない）"
-    CONSULT_ACTIVE = "電話コンサルのタスクが対応中か未着手"
+    BLOCKED = "先に片付けるタスクが対応中か未着手"
     DISABLED = "マスタで無効"
     EXCLUDED = "対象外の条件"
     NO_CONTACT = "コンタクトが無い"
@@ -57,7 +58,7 @@ OUTCOMES = {
     Status.KEY_WITHOUT_CONTACT: Outcome.NEEDS_CHECK,
     Status.MATCHED_BY_CUSTOMER: Outcome.NOT_NEEDED,
     Status.UNCLEAR_SUBJECT: Outcome.NEEDS_CHECK,
-    Status.CONSULT_ACTIVE: Outcome.NOT_NEEDED,
+    Status.BLOCKED: Outcome.NOT_NEEDED,
     Status.DISABLED: Outcome.NOT_NEEDED,
     Status.EXCLUDED: Outcome.NOT_NEEDED,
     Status.NO_CONTACT: Outcome.NEEDS_CHECK,
@@ -100,7 +101,7 @@ def decide(
     タスクがもうあるかを、有効・無効などの条件より先に調べる。逆にすると「もうあるから
     作らなかった」と「条件で外したから作らなかった」を見分けられない。
 
-    電話コンサルのタスクが対応中か未着手のときも、マスタで無効などより先に止めて、
+    先に片付けるタスクが対応中か未着手のときも、マスタで無効などより先に止めて、
     日程調整依頼のタスクを作らない。
 
     見るタスクは、連携キーが同じものと、旧連携キーでタスクのカスタマーコードがお客様ID の
@@ -126,8 +127,8 @@ def decide(
     if found := _find_existing(job, key_tasks, old_key_tasks, subjects):
         return found
 
-    # ── 4. 電話コンサルが対応中か未着手のタスクがある案件 ──
-    if found := _find_consult_task(key_tasks + old_key_tasks, subjects):
+    # ── 4. 先に片付けるタスクが対応中か未着手の案件 ──
+    if found := _find_blocking_task(key_tasks + old_key_tasks, subjects):
         return found
 
     # ── 5・6. タスクは無いが、作らない決まりの案件 ──
@@ -176,19 +177,21 @@ def _find_existing(
     return None
 
 
-def _find_consult_task(tasks: list[Task], subjects: Subjects) -> Decision | None:
-    """この案件のタスク（連携キーが同じか、旧連携キーで同じお客様ID）に、電話コンサルが
-    対応中か未着手のものがあれば、その判定を返す。
+def _find_blocking_task(tasks: list[Task], subjects: Subjects) -> Decision | None:
+    """この案件のタスク（連携キーが同じか、旧連携キーで同じお客様ID）に、先に片付ける
+    タスクで対応中か未着手のものがあれば、その判定を返す。
 
-    電話コンサルが動いている間はアポを受け付けないため、日程調整依頼は作らない。
+    そのタスクが動いている間はアポを受け付けないため、日程調整依頼は作らない。
     """
     for task in tasks:
-        if subjects.consult not in task.subject or task.status not in CONSULT_ACTIVE_STATUSES:
+        if task.status not in BLOCKING_STATUSES:
+            continue
+        if not any(word in task.subject for word in subjects.blocking):
             continue
         return Decision(
-            Status.CONSULT_ACTIVE,
+            Status.BLOCKED,
             f"件名「{task.subject}」・状況「{task.status}」",
             task_id=task.task_id,
         )
-    # 電話コンサルのタスクは見つからなかった
+    # 先に片付けるタスクは見つからなかった
     return None

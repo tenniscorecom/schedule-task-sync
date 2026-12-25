@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import pytest
 from comken.core.config import Config
 from comken.core.table import Table
+from comken.exceptions import ComkenError
 from comken.runtime import dry_run, is_dry_run
 
 import main as main_module
@@ -72,6 +73,14 @@ class TestRunSettings:
         run_module.run()
 
         assert "Q_別のクエリ" in requested
+
+
+def test_blocking_without_brackets_stops(tmp_path, monkeypatch) -> None:
+    """[ ] を忘れると 1 文字ずつの一致になり、作るべきタスクを作らなくなるので止まる。"""
+    monkeypatch.setattr(run_module, "config", write_config(tmp_path, blocking="電話コンサル"))
+
+    with pytest.raises(ComkenError, match="BLOCKING"):
+        run_module.run()
 
 
 @pytest.mark.parametrize("dry_run_on", [True, False])
