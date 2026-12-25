@@ -113,7 +113,8 @@ def read_masters(access: AccessDatabase) -> Masters:
     def lookup(master: Master, *, use_first_row: bool = False) -> dict[str, object]:
         table = access.read_table(master.table)
         if use_first_row:
-            table = _first_rows(table, master.key)
+            # 全角・前後の空白だけが違う名前も、同じ会社とみなす
+            table = table.drop_duplicates(master.key)
         pairs = table.lookup(master.key, master.value)
         return {key: value for key, value in pairs.items() if normalize(value)}
 
@@ -135,15 +136,6 @@ def read_masters(access: AccessDatabase) -> Masters:
             if not is_enabled(key, value)
         ),
     )
-
-
-def _first_rows(table: Table, key: str) -> Table:
-    """``key`` 列の値が同じ行のうち、最初の 1 行だけを残した表。"""
-    rows: dict[str, dict[str, object]] = {}
-    for value, row in zip(table.column(key), table, strict=True):
-        # 全角・前後の空白だけが違う名前も、同じ会社とみなす
-        rows.setdefault(normalize(value), row)
-    return Table(table.columns, list(rows.values()))
 
 
 def _lead_days(contractor: str, value: object) -> int:
