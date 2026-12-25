@@ -1,9 +1,8 @@
 {
   // comken の場所を VS Code に教える。ここを書かないと補完も「定義へ移動」も効かず、
   // 型チェッカーが comken 由来の型を Unknown 扱いして無関係な警告を並べる。
-  // （実行するときは PC に配られている PYTHONPATH から読む。VS Code は別途この指定が要る）
   //
-  // comken パッケージの親（PYTHONPATH と同じ場所）を指すこと。
+  // comken パッケージの親フォルダを指すこと。
   // JSON では \ が特殊文字なので、区切りは / で書く（\\server\share → //server/share）。
   // 社内へ配置したら、その配置先も配列に足す。存在しない方は無視されるので両方書いてよい。
   "python.analysis.extraPaths": ["F:/dev/comken"],

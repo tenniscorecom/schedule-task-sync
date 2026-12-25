@@ -1,4 +1,4 @@
 # このプロジェクトが使う外部ライブラリ（参照・記録用）。
-# comken は PyPI に無い。PC に配られている PYTHONPATH から読む。
+# comken は PyPI に無い。
 # ここに書くと pip install -r が失敗するので入れない。
 pywin32
