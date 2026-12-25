@@ -47,14 +47,47 @@ class BlockingRule:
 #             無い項目は、先に Task2 へ API 名を 1 行足してから、ここに Task2.○○ と書く。
 #             書いた項目は、自動で Salesforce から取る（Excel から読むときは、その見出しも要る）
 #
-# 例: 標準は電話コンサルと同じ。それとは別に、完了でも、内容に「聞き取り済み」か「確認済み」が
-#     あれば作らない（同じ件名で 2 行書く）
-#   BlockingRule(subject=["○○", "△△"]),
-#   BlockingRule(
-#       subject=["○○", "△△"],
-#       statuses=["完了"],
-#       contains={Task2.BODY: ["聞き取り済み", "確認済み"]},
-#   ),
+# ━━ サンプル（# を外して下の BLOCKING_RULES の中に写し、言葉を直して使う） ━━
+#
+# 1. 標準: 「対応中・未着手」の間は作らない
+#    BlockingRule(subject=["電話コンサル"]),
+#
+# 2. 件名を 2 つ以上: どちらの件名でも同じ条件
+#    BlockingRule(subject=["電話コンサル", "住所確認"]),
+#
+# 3. 状況だけが標準と違う: 「保留」でも作らない
+#    BlockingRule(subject=["住所確認"], statuses=["対応中", "未着手", "保留"]),
+#
+# 4. 完了でも、内容にこの言葉（どれか）があれば作らない。
+#    対応中・未着手の間も止めるなら、2 の行も残しておく
+#    BlockingRule(
+#        subject=["電話コンサル", "住所確認"],
+#        statuses=["完了"],
+#        contains={Task2.BODY: ["聞き取り済み", "確認済み"]},
+#    ),
+#
+# 5. 件名は問わず、内容だけで見る
+#    BlockingRule(contains={Task2.BODY: ["折り返し待ち"]}),
+#
+# 6. 内容のほかの項目で見る（選択リストは選択肢の API の値。ふつうは画面の名前と同じ）
+#    BlockingRule(
+#        subject=["住所確認"],
+#        contains={Task2.APPOINT_STATUS: ["アポ未"]},
+#    ),
+#
+# 7. 項目を 2 つ見る: 両方に当たるときだけ作らない
+#    BlockingRule(
+#        subject=["電話コンサル"],
+#        statuses=["完了"],
+#        contains={
+#            Task2.BODY: ["聞き取り済み"],
+#            Task2.PRIORITY: ["至急", "高"],
+#        },
+#    ),
+#
+# 8. 2 つの項目のどちらかに当たれば作らない: 行を分ける
+#    BlockingRule(subject=["電話コンサル"], statuses=["完了"], contains={Task2.BODY: ["済み"]}),
+#    BlockingRule(subject=["電話コンサル"], statuses=["完了"], contains={Task2.PRIORITY: ["至急"]}),
 BLOCKING_RULES = [
     BlockingRule(subject=["電話コンサル", "住所確認"]),
 ]

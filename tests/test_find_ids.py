@@ -3,13 +3,14 @@
 from typing import Any, cast
 
 import pytest
+from comken.core.table import Table
 from comken.exceptions import ComkenError
 from comken.toolbox.salesforce.client import SalesforceBase
 
 import src.find_ids as find_ids_module
 from src.find_ids import find_ids
 from src.salesforce import Task2
-from tests.fakes import write_config
+from tests.fakes import to_table, write_config
 
 WORDS = {"回線工事": "回線", "光テレビ": "光テレビ"}
 
@@ -58,7 +59,10 @@ class FakeSalesforce:
             return {"label": name, "fields": [_field("Title__c", nameField=True)]}
         return {"fields": self.task_fields}
 
-    def query_rows(self, soql: str):
+    def query(self, soql: str) -> Table:
+        return to_table(self._rows(soql))
+
+    def _rows(self, soql: str):
         self.soqls.append(soql)
         source = soql.split("FROM ")[1].split("\n")[0]
         if source != Task2.OBJECT:

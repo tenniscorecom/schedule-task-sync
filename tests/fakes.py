@@ -6,7 +6,7 @@
 
 import datetime as dt
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, ClassVar
@@ -41,8 +41,15 @@ RECEIPT_QUERY = "QP_受付"
 SUBJECT = "日程調整依頼"
 
 
+def to_table(rows: Iterable[dict[str, Any]]) -> Table:
+    """本物の query と同じ形の Table（列は全部の行のキーを合わせたもの。無い値は空文字）。"""
+    rows = list(rows)
+    columns = list(dict.fromkeys(name for row in rows for name in row))
+    return Table(columns, [{name: row.get(name, "") for name in columns} for row in rows])
+
+
 class FakeSalesforce:
-    """``query_rows`` と ``insert_many`` だけを持つ偽の Salesforce。
+    """``query`` と ``insert_many`` だけを持つ偽の Salesforce。
 
     API 名は src/salesforce.py から読むので、定数を実名に直してもテストはそのまま通る。
     """
@@ -73,7 +80,10 @@ class FakeSalesforce:
     def __exit__(self, *args: object) -> None:
         return None
 
-    def query_rows(self, soql: str) -> Iterator[dict[str, Any]]:
+    def query(self, soql: str) -> Table:
+        return to_table(self._rows(soql))
+
+    def _rows(self, soql: str) -> Iterator[dict[str, Any]]:
         self.soqls.append(soql)
         select = soql.split("FROM")[0]
         if f"FROM {Contact.OBJECT}\n" in soql:

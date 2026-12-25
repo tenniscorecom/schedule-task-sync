@@ -11,6 +11,7 @@ import openpyxl
 import pytest
 from comken.core.config import Config
 from comken.core.dates import today
+from comken.core.table import Table as ComkenTable
 from comken.exceptions import ComkenError, SalesforceError, SalesforceRequestError
 from comken.runtime import is_dry_run
 from openpyxl.utils import get_column_letter
@@ -23,7 +24,7 @@ import src.switch.run as run_module
 from src.create.decide import Subjects
 from src.result import Outcome
 from src.salesforce import Task2
-from tests.fakes import opened_in_excel
+from tests.fakes import opened_in_excel, to_table
 
 BEFORE_SUBJECT = "◼︎先行アポ 日程調整依頼(回線_ホーム)"
 AFTER_SUBJECT = "◼︎本アポ 日程調整依頼(回線_ホーム)"
@@ -44,7 +45,10 @@ class FakeSalesforce:
     def __exit__(self, *args: object) -> None:
         return None
 
-    def query_rows(self, soql: str) -> Iterator[dict[str, Any]]:
+    def query(self, soql: str) -> ComkenTable:
+        return to_table(self._rows(soql))
+
+    def _rows(self, soql: str) -> Iterator[dict[str, Any]]:
         assert f"FROM {Task2.OBJECT}\n" in soql
         select = soql.split("FROM")[0]
         required = re.findall(rf"AND {Task2.SUBJECT} LIKE '%(.+?)%'", soql)

@@ -75,7 +75,7 @@ def find_tasks(
     # 連携キーとお客様ID の両方で当たったタスクは 1 つにまとめる（Id → 行）
     rows: dict[str, dict] = {}
     for where in where_clauses:
-        for row in salesforce.query_rows(f"""
+        for row in salesforce.query(f"""
 SELECT {", ".join(TASK_FIELDS)}
 FROM {Task2.OBJECT}
 WHERE {Task2.CREATED_DATE} = LAST_N_DAYS:{created_days} AND ({where})
@@ -101,7 +101,7 @@ def find_contacts(salesforce: SalesforceBase, customer_ids: list[str]) -> dict[s
     contacts: dict[str, list[str]] = {}
     # URL が長すぎないよう、IN_BATCH_SIZE 個ずつに分けて聞く
     for batch in batched(customer_ids, IN_BATCH_SIZE, strict=False):
-        for row in salesforce.query_rows(f"""
+        for row in salesforce.query(f"""
 SELECT {", ".join(CONTACT_FIELDS)}
 FROM {Contact.OBJECT}
 WHERE {Contact.CUSTOMER_CODE} IN ({soql_list(list(batch))})

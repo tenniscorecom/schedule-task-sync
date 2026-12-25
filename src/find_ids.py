@@ -118,7 +118,7 @@ def _names(
         target = salesforce.describe_object(object_name)
         # 名前の項目は Name とは限らないので、Salesforce に聞く
         name_field = next(item["name"] for item in target["fields"] if item["nameField"])
-        for row in salesforce.query_rows(f"""
+        for row in salesforce.query(f"""
 SELECT Id, {name_field}
 FROM {object_name}
 WHERE Id IN ({soql_list(sorted(values))})
@@ -132,7 +132,7 @@ def _count_used(
     salesforce: SalesforceBase, field_name: str, schedule: str, word: str
 ) -> dict[str, int]:
     """件名に ``schedule`` と ``word`` を含む最近のタスクで、値ごとに使われている数。"""
-    rows = salesforce.query_rows(f"""
+    rows = salesforce.query(f"""
 SELECT {field_name}, COUNT(Id) used
 FROM {Task2.OBJECT}
 WHERE {Task2.CREATED_DATE} = LAST_N_DAYS:{USED_DAYS}

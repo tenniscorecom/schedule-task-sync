@@ -56,8 +56,7 @@ def find_ready_tasks(salesforce: SalesforceBase) -> list[dict[str, Any]]:
         AND {Task2.READY_DATE} = LAST_N_DAYS:30  … 30 日前から今日まで
     """
     line_subject, tv_subject = target_subjects()
-    return list(
-        salesforce.query_rows(f"""
+    return salesforce.query(f"""
 SELECT {", ".join(TASK_FIELDS)}
 FROM {Task2.OBJECT}
 WHERE {Task2.READY_DATE} != null
@@ -68,8 +67,7 @@ AND {Task2.APPOINT_STATUS} = '{APPOINT_STATUS}'
 AND {Task2.LINE_STATUS} IN ({soql_list(LINE_STATUSES)})
 AND {Task2.CREATED_DATE} = LAST_N_DAYS:{config.SALESFORCE.TASK_CREATED_DAYS}
 ORDER BY {Task2.READY_DATE}, Id
-""")
-    )
+""").to_rows()
 
 
 # ━━ 2. 変えた後: タスクに書き込む中身 ━━
