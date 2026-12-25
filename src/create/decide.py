@@ -1,6 +1,6 @@
 """案件 1 件に、日程調整依頼タスクを作るかどうかを決める（README の「判定」の表と同じ順）。
 
-先に片付けるタスク（電話コンサル・住所確認など）が対応中か未着手の案件には、
+先に片付けるタスク（電話コンサル・住所確認など）が動いている案件には、
 日程調整依頼のタスクを作らない。
 """
 
@@ -8,6 +8,7 @@ import re
 from typing import NamedTuple
 
 from src.create.access import OLD_KEY, Job, Masters
+from src.create.blocking import BLOCKING_RULES
 from src.create.find_tasks import Task
 from src.result import Outcome
 
@@ -24,17 +25,6 @@ class Subjects(NamedTuple):
         return self.new_format.format(日程調整=self.schedule, 工事=self.words[work_type])
 
 
-class Blocking(NamedTuple):
-    """先に片付けるタスクの見分け方（config.ini の [BLOCKING]）。
-
-    件名か内容に言葉のどれかがあり、状況がどれかに当たるタスクがあれば、日程調整依頼を作らない。
-    """
-
-    subject_words: list[str]
-    body_words: list[str]
-    statuses: list[str]
-
-
 class Status:
     """案件ごとの判定。結果の CSV の「理由」列の先頭に出る。"""
 
@@ -44,7 +34,7 @@ class Status:
     KEY_WITHOUT_CONTACT = "要確認（連携キーのタスクにコンタクトが無い）"
     MATCHED_BY_CUSTOMER = "作成済み（旧連携キー）"
     UNCLEAR_SUBJECT = "要確認（件名から回線か光テレビか分からない）"
-    BLOCKED = "先に片付けるタスクが対応中か未着手"
+    BLOCKED = "先に片付けるタスクがある"
     DISABLED = "マスタで無効"
     EXCLUDED = "対象外の条件"
     NO_CONTACT = "コンタクトが無い"
@@ -102,14 +92,13 @@ def decide(
     contacts: dict[str, list[str]],
     masters: Masters,
     subjects: Subjects,
-    blocking: Blocking,
 ) -> Decision:
     """案件 1 件を判定する。
 
     タスクがもうあるかを、有効・無効などの条件より先に調べる。逆にすると「もうあるから
     作らなかった」と「条件で外したから作らなかった」を見分けられない。
 
-    先に片付けるタスクが対応中か未着手のときも、マスタで無効などより先に止めて、
+    先に片付けるタスクが動いているときも、マスタで無効などより先に止めて、
     日程調整依頼のタスクを作らない。
 
     見るタスクは、連携キーが同じものと、旧連携キーでタスクのカスタマーコードがお客様ID の
@@ -135,8 +124,8 @@ def decide(
     if found := _find_existing(job, key_tasks, old_key_tasks, subjects):
         return found
 
-    # ── 4. 先に片付けるタスクが対応中か未着手の案件 ──
-    if found := _find_blocking_task(key_tasks + old_key_tasks, blocking):
+    # ── 4. 先に片付けるタスクが動いている案件 ──
+    if found := _find_blocking_task(key_tasks + old_key_tasks):
         return found
 
     # ── 5・6. タスクは無いが、作らない決まりの案件 ──
@@ -185,21 +174,17 @@ def _find_existing(
     return None
 
 
-def _find_blocking_task(tasks: list[Task], blocking: Blocking) -> Decision | None:
+def _find_blocking_task(tasks: list[Task]) -> Decision | None:
     """この案件のタスク（連携キーが同じか、旧連携キーで同じお客様ID）に、先に片付ける
-    タスクで対応中か未着手のものがあれば、その判定を返す。
-
-    そのタスクが動いている間はアポを受け付けないため、日程調整依頼は作らない。
+    タスクがあれば、その判定を返す。どれが当たるかは src/create/blocking.py の表で決まる。
     """
     for task in tasks:
-        if task.status not in blocking.statuses:
-            continue
-        reason = f"件名「{task.subject}」・状況「{task.status}」"
-        if any(word in task.subject for word in blocking.subject_words):
-            return Decision(Status.BLOCKED, reason, task.task_id)
-        # 内容で止めたときは、どの言葉で止めたかも出す（件名だけでは理由が分からない）
-        for word in blocking.body_words:
-            if word in task.body:
-                return Decision(Status.BLOCKED, f"{reason}・内容に「{word}」", task.task_id)
+        for rule in BLOCKING_RULES:
+            if rule.matches(task):
+                reason = f"件名「{task.subject}」・状況「{task.status}」"
+                if rule.body:
+                    # 内容でも見分けたときは、その言葉も出す（件名だけでは理由が分からない）
+                    reason += f"・内容に「{rule.body}」"
+                return Decision(Status.BLOCKED, reason, task.task_id)
     # 先に片付けるタスクは見つからなかった
     return None

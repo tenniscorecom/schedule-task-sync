@@ -22,6 +22,7 @@ import src.create.new_task as new_task_module
 import src.create.run as run_module
 import src.result as result_module
 from src.create.access import COL_TV_NEED, LEAD_DAYS_MASTER, OLD_KEY, OWNER_MASTER
+from src.create.blocking import BlockingRule
 from src.create.decide import OUTCOMES, Status
 from src.create.result_list import RESULT_NAME, Judgement
 from src.create.run import run
@@ -259,42 +260,53 @@ class TestBlockingTask:
         assert _status(result, "0123456789") == Status.BLOCKED
         assert salesforce.inserted == []
 
-    def test_every_word_in_config_stops(self, setup) -> None:
-        """BLOCKING に並べた 2 つ目の言葉でも止まる。"""
-        salesforce = FakeSalesforce(
-            tasks=[task("T1", OLD_KEY, "C1", subject="住所確認のお願い", status="未着手")],
-            contacts=[CON1],
-        )
-        result = setup([job("0123456789", "C1")], salesforce)
-
-        assert _status(result, "0123456789") == Status.BLOCKED
-        assert salesforce.inserted == []
-
     @pytest.mark.parametrize(
-        ("body", "word"),
-        [("至急\n折り返し待ちです", "折り返し待ち"), ("ABC確認中", "ABC確認")],
+        ("subject", "body", "status", "expected"),
+        [
+            # 状況は種類ごとに違う
+            ("種類A", "", "対応中", Status.BLOCKED),
+            ("種類A", "", "保留", Status.CREATED),
+            ("種類B", "", "保留", Status.BLOCKED),
+            ("種類B", "", "対応中", Status.CREATED),
+            # 内容だけで見分ける種類（表の全角は半角にそろえて比べる）
+            ("連絡", "至急\nABC確認です", "対応中", Status.BLOCKED),
+            ("連絡", "", "対応中", Status.CREATED),
+            # 件名と内容の両方を書いた種類は、両方に当たるときだけ
+            ("種類C", "折り返し", "対応中", Status.BLOCKED),
+            ("種類C", "", "対応中", Status.CREATED),
+            ("連絡", "折り返し", "対応中", Status.CREATED),
+        ],
     )
-    def test_word_in_body_stops(self, setup, body, word) -> None:
-        """件名に言葉が無くても、内容にあれば止まり、理由に言葉が出る（全角・半角は問わない）。"""
+    def test_each_rule_has_its_own_conditions(
+        self, setup, monkeypatch, subject, body, status, expected
+    ) -> None:
+        rules = [
+            BlockingRule(subject="種類A", statuses=["対応中"]),
+            BlockingRule(subject="種類B", statuses=["保留"]),
+            BlockingRule(body="ＡＢＣ確認", statuses=["対応中"]),
+            BlockingRule(subject="種類C", body="折り返し", statuses=["対応中"]),
+        ]
+        monkeypatch.setattr(decide_module, "BLOCKING_RULES", rules)
         salesforce = FakeSalesforce(
-            tasks=[task("T1", OLD_KEY, "C1", subject="連絡", status="対応中", body=body)],
+            tasks=[task("T1", OLD_KEY, "C1", subject=subject, status=status, body=body)],
             contacts=[CON1],
         )
         result = setup([job("0123456789", "C1")], salesforce)
 
-        row = _row(result, "0123456789")
-        assert row.status == Status.BLOCKED
-        assert row.reason == f"件名「連絡」・状況「対応中」・内容に「{word}」"
-        assert salesforce.inserted == []
+        assert _status(result, "0123456789") == expected
 
-    def test_word_in_body_of_finished_task_does_not_stop(self, setup) -> None:
+    def test_reason_shows_word_in_body(self, setup, monkeypatch) -> None:
+        """内容で見分けたときは、件名だけでは分からないので、当たった言葉も理由に出す。"""
+        rules = [BlockingRule(body="折り返し", statuses=["対応中"])]
+        monkeypatch.setattr(decide_module, "BLOCKING_RULES", rules)
         salesforce = FakeSalesforce(
-            tasks=[task("T1", OLD_KEY, "C1", subject="連絡", status="完了", body="折り返し待ち")],
+            tasks=[task("T1", OLD_KEY, "C1", subject="連絡", status="対応中", body="折り返し待ち")],
             contacts=[CON1],
         )
         result = setup([job("0123456789", "C1")], salesforce)
 
-        assert _status(result, "0123456789") == Status.CREATED
+        reason = _row(result, "0123456789").reason
+        assert reason == "件名「連絡」・状況「対応中」・内容に「折り返し」"
 
     def test_empty_customer_id_does_not_match_task_without_contact(self, setup) -> None:
         """お客様ID が空の案件を、コンタクトの無いタスク（カスタマーコードも空）と取り違えない。"""
@@ -360,7 +372,7 @@ class TestBlockingTask:
         assert _status(result, "0123456780") == Status.BLOCKED
 
     def test_task_without_blocking_word_is_created(self, setup) -> None:
-        """対応中のタスクでも、件名に BLOCKING の言葉が無ければ作る。"""
+        """対応中のタスクでも、先に片付けるタスクの表に無ければ作る。"""
         salesforce = FakeSalesforce(
             tasks=[task("T1", OLD_KEY, "C1", subject="工事の相談", status="対応中")],
             contacts=[CON1],

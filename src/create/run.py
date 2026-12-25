@@ -18,9 +18,7 @@ from functools import partial
 
 from comken import config
 from comken.core.dates import today
-from comken.core.text import normalize
 from comken.exceptions import (
-    ComkenError,
     SalesforceInsertError,
     SalesforceInsertStoppedError,
     SalesforceRequestError,
@@ -31,7 +29,7 @@ from comken.toolbox.salesforce.client import SalesforceBase
 from comken.toolbox.salesforce.sites import Solution
 
 from src.create.access import LINE_WORK, TV_WORK, Job, Masters, read_masters, to_jobs
-from src.create.decide import Blocking, Status, Subjects, decide
+from src.create.decide import Status, Subjects, decide
 from src.create.excel_source import ExcelSource
 from src.create.find_tasks import Task, find_contacts, find_tasks
 from src.create.new_task import MissingMasterError, build_task
@@ -71,11 +69,6 @@ def run() -> list[Judgement]:
         words={LINE_WORK: config.SUBJECT.LINE, TV_WORK: config.SUBJECT.TV},
         new_format=config.SUBJECT.NEW,
     )
-    blocking = Blocking(
-        subject_words=_words("SUBJECT", config.BLOCKING.SUBJECT),
-        body_words=_words("BODY", config.BLOCKING.BODY),
-        statuses=_words("STATUS", config.BLOCKING.STATUS),
-    )
     # 本文の後ろに付ける文（空でもよい）
     body_extra = config.NEW_TASK.BODY_EXTRA
     created_days = config.SALESFORCE.TASK_CREATED_DAYS
@@ -108,7 +101,7 @@ def run() -> list[Judgement]:
         result = [Judgement(job, Status.NOT_JUDGED) for job in jobs]
         try:
             # ── 2. 今のタスクと突き合わせ、案件ごとにどうするかを決める ──
-            judge_all(read_tasks, read_contacts, result, masters, subjects, blocking, body_extra)
+            judge_all(read_tasks, read_contacts, result, masters, subjects, body_extra)
             # 同じタスクを 2 つ作らないよう、連携キーが同じ案件を 1 件にしぼる
             mark_same_keys(result)
             # ── 3. 「作成対象」になった案件のタスクを作る ──
@@ -127,24 +120,12 @@ def run() -> list[Judgement]:
     return result
 
 
-def _words(key: str, value: object) -> list[str]:
-    """[BLOCKING] の一覧を、タスクの件名・内容と比べられる形（全角・半角をそろえた形）にする。"""
-    if not isinstance(value, list):
-        # [ ] が無いと 1 文字ずつの言葉と見なされ、関係ないタスクでも作るのをやめてしまう
-        raise ComkenError(
-            f"config.ini の [BLOCKING] {key} が一覧になっていません（値: {value}）。\n"
-            f"対処: {key} = [言葉1, 言葉2] のように [ ] で囲んでください。無ければ [] にします。"
-        )
-    return [normalize(word) for word in value]
-
-
 def judge_all(
     read_tasks: Callable[[list[str], list[str]], list[Task]],
     read_contacts: Callable[[list[str]], dict[str, list[str]]],
     result: list[Judgement],
     masters: Masters,
     subjects: Subjects,
-    blocking: Blocking,
     body_extra: str,
 ) -> None:
     """500 件ずつ、タスクとコンタクトを取って判定し、結果の「未判定」を置き換える。"""
@@ -159,7 +140,7 @@ def judge_all(
         contacts = read_contacts(customer_ids)
         # 取ったタスクとコンタクトを使って、1 件ずつ判定する
         result[start : start + CHUNK_SIZE] = [
-            judge(job, tasks, contacts, masters, subjects, blocking, body_extra) for job in chunk
+            judge(job, tasks, contacts, masters, subjects, body_extra) for job in chunk
         ]
 
 
@@ -169,11 +150,10 @@ def judge(
     contacts: dict[str, list[str]],
     masters: Masters,
     subjects: Subjects,
-    blocking: Blocking,
     body_extra: str,
 ) -> Judgement:
     """案件 1 件を判定し、作るならタスクの中身まで組み立てる。"""
-    decision = decide(job, tasks, contacts, masters, subjects, blocking)
+    decision = decide(job, tasks, contacts, masters, subjects)
     # 作らない案件は、判定と理由だけを残して終わり
     if decision.status != Status.TO_CREATE:
         return Judgement(job, decision.status, decision.reason, decision.task_id)
