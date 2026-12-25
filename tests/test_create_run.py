@@ -275,6 +275,10 @@ class TestBlockingTask:
             ("種類C", "折り返し", "対応中", Status.BLOCKED),
             ("種類C", "", "対応中", Status.CREATED),
             ("連絡", "折り返し", "対応中", Status.CREATED),
+            # 状況を書かない種類は標準。完了は、内容に言葉がある行に当たるときだけ止まる
+            ("種類D", "", "未着手", Status.BLOCKED),
+            ("種類D", "", "完了", Status.CREATED),
+            ("種類D", "聞き取り済み", "完了", Status.BLOCKED),
         ],
     )
     def test_each_rule_has_its_own_conditions(
@@ -285,6 +289,8 @@ class TestBlockingTask:
             BlockingRule(subject="種類B", statuses=["保留"]),
             BlockingRule(body="ＡＢＣ確認", statuses=["対応中"]),
             BlockingRule(subject="種類C", body="折り返し", statuses=["対応中"]),
+            BlockingRule(subject="種類D"),
+            BlockingRule(subject="種類D", body="聞き取り済み", statuses=["完了"]),
         ]
         monkeypatch.setattr(decide_module, "BLOCKING_RULES", rules)
         salesforce = FakeSalesforce(
