@@ -387,5 +387,4 @@ API が使えなければ、「設定」→「オブジェクトマネージャ�
 ```powershell
 python -m ruff check .
 python -m ruff format --check .
-python -m pytest tests
 ```

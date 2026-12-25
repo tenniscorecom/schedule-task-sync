@@ -23,10 +23,5 @@
   "ruff.enable": true,
 
   // pyproject.toml の line-length と揃える
-  "editor.rulers": [100],
-
-  // テストは pytest。VS Code のテストパネルから実行できるようにする
-  "python.testing.pytestEnabled": true,
-  "python.testing.unittestEnabled": false,
-  "python.testing.pytestArgs": ["tests"]
+  "editor.rulers": [100]
 }
