@@ -270,6 +270,32 @@ class TestBlockingTask:
         assert _status(result, "0123456789") == Status.BLOCKED
         assert salesforce.inserted == []
 
+    @pytest.mark.parametrize(
+        ("body", "word"),
+        [("至急\n折り返し待ちです", "折り返し待ち"), ("ABC確認中", "ABC確認")],
+    )
+    def test_word_in_body_stops(self, setup, body, word) -> None:
+        """件名に言葉が無くても、内容にあれば止まり、理由に言葉が出る（全角・半角は問わない）。"""
+        salesforce = FakeSalesforce(
+            tasks=[task("T1", OLD_KEY, "C1", subject="連絡", status="対応中", body=body)],
+            contacts=[CON1],
+        )
+        result = setup([job("0123456789", "C1")], salesforce)
+
+        row = _row(result, "0123456789")
+        assert row.status == Status.BLOCKED
+        assert row.reason == f"件名「連絡」・状況「対応中」・内容に「{word}」"
+        assert salesforce.inserted == []
+
+    def test_word_in_body_of_finished_task_does_not_stop(self, setup) -> None:
+        salesforce = FakeSalesforce(
+            tasks=[task("T1", OLD_KEY, "C1", subject="連絡", status="完了", body="折り返し待ち")],
+            contacts=[CON1],
+        )
+        result = setup([job("0123456789", "C1")], salesforce)
+
+        assert _status(result, "0123456789") == Status.CREATED
+
     def test_empty_customer_id_does_not_match_task_without_contact(self, setup) -> None:
         """お客様ID が空の案件を、コンタクトの無いタスク（カスタマーコードも空）と取り違えない。"""
         salesforce = FakeSalesforce(

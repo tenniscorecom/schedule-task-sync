@@ -19,6 +19,7 @@ TASK_FIELDS = [
     "Id",
     Task2.LINK_KEY,
     Task2.SUBJECT,
+    Task2.BODY,
     Task2.STATUS,
     Task2.CONTACT,
     Task2.CUSTOMER_CODE,
@@ -33,6 +34,7 @@ class Task:
     task_id: str
     key: str  # 連携キー
     subject: str
+    body: str  # タスクの内容（本文）
     status: str  # タスクの状況（対応中・未着手など）
     has_contact: bool  # コンタクトが紐付いているか
     customer_id: str  # タスクのカスタマーコード
@@ -75,6 +77,7 @@ WHERE {Task2.CREATED_DATE} = LAST_N_DAYS:{created_days} AND ({where})
             task_id=str(row["Id"]),
             key=str(row.get(Task2.LINK_KEY, "")).strip(),
             subject=normalize(row.get(Task2.SUBJECT)),
+            body=normalize(row.get(Task2.BODY)),
             status=normalize(row.get(Task2.STATUS)),
             has_contact=bool(row.get(Task2.CONTACT)),
             customer_id=normalize(row.get(Task2.CUSTOMER_CODE)),

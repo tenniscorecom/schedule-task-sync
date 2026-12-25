@@ -11,21 +11,28 @@ from src.create.access import OLD_KEY, Job, Masters
 from src.create.find_tasks import Task
 from src.result import Outcome
 
-# 先に片付けるタスク（件名は config.ini の BLOCKING）がこの状況なら、日程調整依頼のタスクは作らない
-BLOCKING_STATUSES = frozenset({"対応中", "未着手"})
-
 
 class Subjects(NamedTuple):
     """件名の言葉（config.ini の [SUBJECT]）。今あるタスクを見分けるのにも、作る件名にも使う。"""
 
     schedule: str  # 日程調整依頼のタスクの件名にある言葉
     words: dict[str, str]  # 工事 → 件名でどちらの工事かを見分ける言葉（回線・光テレビ）
-    blocking: list[str]  # 先に片付けるタスクの件名にある言葉（電話コンサル・住所確認など）
     new_format: str  # 作るタスクの件名。{日程調整} と {工事} が上の言葉になる
 
     def new_subject(self, work_type: str) -> str:
         """作るタスクの件名（例: ◼︎先行アポ 日程調整依頼(回線_ホーム)）。"""
         return self.new_format.format(日程調整=self.schedule, 工事=self.words[work_type])
+
+
+class Blocking(NamedTuple):
+    """先に片付けるタスクの見分け方（config.ini の [BLOCKING]）。
+
+    件名か内容に言葉のどれかがあり、状況がどれかに当たるタスクがあれば、日程調整依頼を作らない。
+    """
+
+    subject_words: list[str]
+    body_words: list[str]
+    statuses: list[str]
 
 
 class Status:
@@ -95,6 +102,7 @@ def decide(
     contacts: dict[str, list[str]],
     masters: Masters,
     subjects: Subjects,
+    blocking: Blocking,
 ) -> Decision:
     """案件 1 件を判定する。
 
@@ -128,7 +136,7 @@ def decide(
         return found
 
     # ── 4. 先に片付けるタスクが対応中か未着手の案件 ──
-    if found := _find_blocking_task(key_tasks + old_key_tasks, subjects):
+    if found := _find_blocking_task(key_tasks + old_key_tasks, blocking):
         return found
 
     # ── 5・6. タスクは無いが、作らない決まりの案件 ──
@@ -177,21 +185,21 @@ def _find_existing(
     return None
 
 
-def _find_blocking_task(tasks: list[Task], subjects: Subjects) -> Decision | None:
+def _find_blocking_task(tasks: list[Task], blocking: Blocking) -> Decision | None:
     """この案件のタスク（連携キーが同じか、旧連携キーで同じお客様ID）に、先に片付ける
     タスクで対応中か未着手のものがあれば、その判定を返す。
 
     そのタスクが動いている間はアポを受け付けないため、日程調整依頼は作らない。
     """
     for task in tasks:
-        if task.status not in BLOCKING_STATUSES:
+        if task.status not in blocking.statuses:
             continue
-        if not any(word in task.subject for word in subjects.blocking):
-            continue
-        return Decision(
-            Status.BLOCKED,
-            f"件名「{task.subject}」・状況「{task.status}」",
-            task_id=task.task_id,
-        )
+        reason = f"件名「{task.subject}」・状況「{task.status}」"
+        if any(word in task.subject for word in blocking.subject_words):
+            return Decision(Status.BLOCKED, reason, task.task_id)
+        # 内容で止めたときは、どの言葉で止めたかも出す（件名だけでは理由が分からない）
+        for word in blocking.body_words:
+            if word in task.body:
+                return Decision(Status.BLOCKED, f"{reason}・内容に「{word}」", task.task_id)
     # 先に片付けるタスクは見つからなかった
     return None

@@ -39,6 +39,7 @@ class ExcelSource:
                 task_id=str(row["Id"]),
                 key=str(row[Task2.LINK_KEY]).strip(),
                 subject=normalize(row[Task2.SUBJECT]),
+                body=normalize(row[Task2.BODY]),
                 status=normalize(row[Task2.STATUS]),
                 has_contact=bool(row[Task2.CONTACT]),
                 customer_id=normalize(row[Task2.CUSTOMER_CODE]),

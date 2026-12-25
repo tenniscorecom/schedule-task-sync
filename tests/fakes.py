@@ -101,6 +101,7 @@ class FakeSalesforce:
             for field, value in (
                 (Task2.LINK_KEY, task["Key"]),
                 (Task2.SUBJECT, task["Subject"]),
+                (Task2.BODY, task["Body"]),
                 (Task2.STATUS, task["Status"]),
                 (Task2.CONTACT, task["Contact"]),
                 (Task2.CUSTOMER_CODE, task["CustomerCode"]),
@@ -173,6 +174,7 @@ def task(
     contact: str = "CON9",
     status: str = "",
     created: str = "",
+    body: str = "",
 ) -> dict[str, str]:
     """偽の Salesforce に置くタスク。contact を空にすると、コンタクトが紐付いていないタスク。
 
@@ -181,6 +183,7 @@ def task(
     return {
         "Id": task_id,
         "Subject": subject,
+        "Body": body,
         "Key": key,
         "Contact": contact,
         "CustomerCode": customer,  # タスク自身のカスタマーコード
@@ -223,6 +226,7 @@ def write_config(
     body_extra: str = "",
     new_subject: str = "{日程調整}（{工事}）",
     blocking: str = "[電話コンサル, 住所確認]",
+    blocking_body: str = "[折り返し待ち, ＡＢＣ確認]",
 ) -> Config:
     """テスト用の config.ini を書いて、読み込んだ Config を返す。
 
@@ -251,8 +255,12 @@ def write_config(
         f"SCHEDULE = {SUBJECT}\n"
         "LINE = 回線\n"
         "TV = 光テレビ\n"
-        f"BLOCKING = {blocking}\n"
         f"NEW = {new_subject}\n"
+        "\n"
+        "[BLOCKING]\n"
+        f"SUBJECT = {blocking}\n"
+        f"BODY = {blocking_body}\n"
+        "STATUS = [対応中, 未着手]\n"
         "\n"
         "[NEW_TASK]\n"
         f"BODY_EXTRA = {body_extra}\n",
@@ -318,6 +326,7 @@ def write_salesforce_excel(
         "Id": "Id",
         Task2.LINK_KEY: "Key",
         Task2.SUBJECT: "Subject",
+        Task2.BODY: "Body",
         Task2.STATUS: "Status",
         Task2.CONTACT: "Contact",
         Task2.CUSTOMER_CODE: "CustomerCode",

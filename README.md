@@ -161,7 +161,7 @@ Access 側の名前がこの表と違うと、読むところで止まります�
 | 2' | 2 のタスクはあるが、どれにもコンタクトが紐付いていない（作ると同じ案件のタスクが 2 つになる） | 要確認 | 要確認 |
 | 3 | 旧連携キー（`999999999901`）のタスクがあり、タスクのカスタマーコードがお客様ID と同じで、件名の工事の言葉（`config.ini` の `LINE`「回線_ホーム」・`TV`「光TV」）も同じ | 作成済み（旧連携キー） | 作成不要 |
 | 3' | 3 のようなタスクで、件名に `LINE` の言葉も `TV` の言葉も無い（この案件のタスクかもしれない） | 要確認 | 要確認 |
-| 4 | 連携キーが同じか、旧連携キーで同じお客様ID のタスクに、件名に `BLOCKING` の言葉（電話コンサル・住所確認など）のどれかがあり、状況（`BLOCKING_STATUSES`）が「対応中」か「未着手」のものがある | 先に片付けるタスクが対応中か未着手 | 作成不要 |
+| 4 | 連携キーが同じか、旧連携キーで同じお客様ID のタスクに、件名か内容に `[BLOCKING]` の言葉（電話コンサル・住所確認など）のどれかがあり、状況が `[BLOCKING] STATUS`（対応中・未着手）のものがある | 先に片付けるタスクが対応中か未着手 | 作成不要 |
 | 5 | 工事委託会社がマスタで無効 | マスタで無効 | 作成不要 |
 | 6 | Python 側の条件（`exclusion_reason`。今は無し）に当たる | 対象外の条件 | 作成不要 |
 | 7 | コンタクトが無い・お客様ID が空 | コンタクトが無い | 要確認 |
@@ -196,12 +196,12 @@ Access 側の名前がこの表と違うと、読むところで止まります�
 | 何日前に作られたタスクまで見るか（既定 30 日） | `config.ini` の `SALESFORCE.TASK_CREATED_DAYS` |
 | Access の場所・案件を読むクエリの名前 | `config.ini` の `ACCESS.DATABASE_PATH`・`ACCESS.RECEIPT_QUERY` |
 | 結果の CSV の出力先 | `config.ini` の `RESULT.OUTPUT_FOLDER` |
-| 件名の言葉（日程調整依頼・回線_ホーム・光TV・先に片付けるタスク・先行アポ・本アポ）と作る件名の形 | `config.ini` の `[SUBJECT]` |
+| 件名の言葉（日程調整依頼・回線_ホーム・光TV・先行アポ・本アポ）と作る件名の形 | `config.ini` の `[SUBJECT]` |
 | 作るタスクの本文の追加文 | `config.ini` の `[NEW_TASK] BODY_EXTRA`（空でよい） |
 | 作るタスクの本文・状況・プライオリティ・アポイントステータス・レコードタイプと作業内容（回線工事・光テレビ）の ID | `src/create/new_task.py` の先頭（サンドボックスと本番で ID が違う） |
 | 連携キーの 11 桁目・旧連携キー（`999999999901`）・光テレビが要るときの値・列名・マスタ | `src/create/access.py` の先頭 |
 | Salesforce の API 名（オブジェクト・項目。本アポ切替だけ・タスク作成だけで使うものも全部） | `src/salesforce.py` の `Task2`・`Contact`（使う側は `Task2.SUBJECT` のように書く） |
-| 先に片付けるタスクの状況 | `src/create/decide.py` の先頭 |
+| 先に片付けるタスクの見分け方（件名の言葉・内容の言葉・状況） | `config.ini` の `[BLOCKING]` |
 
 ほかに直すのは、次の 2 つのときです。
 
@@ -234,7 +234,7 @@ Access 側の名前がこの表と違うと、読むところで止まります�
 `config.ini` の `READ_FROM_EXCEL` を `false` に戻すだけで、いつもの形（API で読んで作る）に戻ります。
 
 1. Salesforce からタスク2・コンタクトを書き出し、1 つの Excel に貼る
-   - テーブル「タスク」: 見出しは `Id`・`LinkKey__c`・`Subject__c`・`Status__c`・`Contact__c`・`CustomerCode__c`・`CreatedDate`（作成日で API と同じく絞る）
+   - テーブル「タスク」: 見出しは `Id`・`LinkKey__c`・`Subject__c`・`Body__c`・`Status__c`・`Contact__c`・`CustomerCode__c`・`CreatedDate`（作成日で API と同じく絞る）
    - テーブル「コンタクト」: 見出しは `Id`・`CustomerCode__c`
    - 見出しは SOQL で取る項目と同じ（`src/create/find_tasks.py` の `TASK_FIELDS`・`CONTACT_FIELDS`。タスクはそれに `CreatedDate` を足す）。テーブル名は `src/salesforce.py` の `Task2.TABLE`・`Contact.TABLE`
 2. `config.ini` の `READ_FROM_EXCEL = true`、`EXCEL_PATH` にその Excel を書いて実行する
