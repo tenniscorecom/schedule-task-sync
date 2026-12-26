@@ -9,10 +9,11 @@ from typing import NamedTuple
 
 from comken.core.text import normalize
 
-from src.create.access import OLD_KEY, Job, Masters
+from src.create.access import OLD_KEY, Job
 from src.create.blocking import BLOCKING_RULES, BlockingRule
 from src.create.find_tasks import Task
 from src.result import Outcome
+from src.text import fill
 
 
 class Subjects(NamedTuple):
@@ -23,8 +24,13 @@ class Subjects(NamedTuple):
     new_format: str  # 作るタスクの件名。{日程調整} と {工事} が上の言葉になる
 
     def new_subject(self, work_type: str) -> str:
-        """作るタスクの件名（例: ◼︎先行アポ 日程調整依頼(回線_ホーム)）。"""
-        return self.new_format.format(日程調整=self.schedule, 工事=self.words[work_type])
+        """作るタスクの件名（例: ■【先行アポ現調省略不可】日程調整依頼(Typec_回線_ホーム)）。"""
+        return fill(
+            self.new_format,
+            "[SUBJECT] NEW",
+            日程調整=self.schedule,
+            工事=self.words[work_type],
+        )
 
 
 class Status:
@@ -37,6 +43,7 @@ class Status:
     MATCHED_BY_CUSTOMER = "作成済み（旧連携キー）"
     UNCLEAR_SUBJECT = "要確認（件名から回線か光テレビか分からない）"
     BLOCKED = "先に片付けるタスクがある"
+    CONFLICT = "要確認（Access のクエリで、同じ案件の値が食い違う）"
     DISABLED = "マスタで無効"
     EXCLUDED = "対象外の条件"
     NO_CONTACT = "コンタクトが無い"
@@ -58,6 +65,7 @@ OUTCOMES = {
     Status.MATCHED_BY_CUSTOMER: Outcome.NOT_NEEDED,
     Status.UNCLEAR_SUBJECT: Outcome.NEEDS_CHECK,
     Status.BLOCKED: Outcome.NOT_NEEDED,
+    Status.CONFLICT: Outcome.NEEDS_CHECK,
     Status.DISABLED: Outcome.NOT_NEEDED,
     Status.EXCLUDED: Outcome.NOT_NEEDED,
     Status.NO_CONTACT: Outcome.NEEDS_CHECK,
@@ -81,9 +89,33 @@ class Decision(NamedTuple):
 
 
 def exclusion_reason(job: Job) -> str:
-    """Python 側の条件で対象外にする理由を返す。対象なら空文字。
+    """作らない案件なら、その理由を返す。作る案件なら空文字。
 
-    TODO: 条件があれば社内で書く。今は全部を対象にする。返した文が、そのまま CSV の「理由」に出る。
+    返した文が、そのまま CSV の「理由」に出る（結果は「作成不要」）。今は全部の案件を作る。
+    タスクがもうある・先に片付けるタスクがある・マスタで無効、を調べた後に呼ぶ。
+
+    条件を足すときは、下のサンプルの # を外して、言葉を直す。使える値は Job の項目
+    （src/create/access.py。受付番号・工事・お客様ID・工事委託会社・施工担当班・管轄支店など）。
+    Access のクエリの WHERE で外しても作らないが、その案件は CSV に出ない。外したことを
+    CSV に残したいときは、ここに書く。
+
+    ━━ サンプル ━━
+
+    1. 工事委託会社で外す
+        if job.contractor in ["委託X", "委託Y"]:
+            return f"工事委託会社「{job.contractor}」はタスクを作らない"
+
+    2. 光テレビだけ外す（回線工事は作る）
+        if job.work_type == TV_WORK:   # 先頭で from src.create.access import TV_WORK
+            return "光テレビはタスクを作らない"
+
+    3. 管轄支店と施工担当班の組み合わせで外す
+        if job.branch == "支店1" and job.team.startswith("協力会社"):
+            return f"支店1 の協力会社の班（{job.team}）は、支店が手で作る"
+
+    4. 試験用の受付番号を外す
+        if job.receipt_no.startswith("99"):
+            return "試験用の受付番号"
     """
     return ""
 
@@ -92,7 +124,6 @@ def decide(
     job: Job,
     tasks: list[Task],
     contacts: dict[str, list[str]],
-    masters: Masters,
     subjects: Subjects,
 ) -> Decision:
     """案件 1 件を判定する。
@@ -103,9 +134,10 @@ def decide(
     先に片付けるタスクが動いているときも、マスタで無効などより先に止めて、
     日程調整依頼のタスクを作らない。
 
-    見るタスクは、連携キーが同じものと、旧連携キーでタスクのカスタマーコードがお客様ID の
-    もの。先に片付けるタスクは、連携キーが空でお客様ID が同じものも見る
-    （連携キーに別の案件の番号が入っているタスクは、どちらでも見ない）。
+    もうあるかを見るのは、連携キーが同じタスクと、旧連携キーでタスクのカスタマーコードが
+    お客様ID のタスク（連携キーに別の案件の番号が入っているタスクは、別の案件のもの）。
+    先に片付けるタスクは、連携キーを問わず、お客様ID が同じタスクを全部見る
+    （電話コンサルや住所確認は、連携キーが空・別の案件の番号・旧連携キーのどれもある）。
     """
     # ── 1. 連携キーを作れない案件 ──
     # 連携キーは受付番号 10 桁で始まる。桁が違うと、作ったタスクを次の実行で見つけられず
@@ -121,24 +153,30 @@ def decide(
         [task for task in tasks if task.customer_id == job.customer_id] if job.customer_id else []
     )
     old_key_tasks = [task for task in customer_tasks if task.key == OLD_KEY]
-    # 住所確認などはレコードタイプが違い、連携キーを持たない
-    no_key_tasks = [task for task in customer_tasks if not task.key]
 
     # ── 2・3. タスクがもうある案件 ──
     if found := _find_existing(job, key_tasks, old_key_tasks, subjects):
         return found
 
     # ── 4. 先に片付けるタスクが動いている案件 ──
-    if found := _find_blocking_task(key_tasks + old_key_tasks + no_key_tasks):
+    # 連携キーが同じタスクと、お客様のタスク全部（両方に入るタスクは 1 回だけ見る）
+    same_customer = {task.task_id: task for task in key_tasks + customer_tasks}
+    if found := _find_blocking_task(list(same_customer.values())):
         return found
 
-    # ── 5・6. タスクは無いが、作らない決まりの案件 ──
-    if job.contractor in masters.disabled_contractors:
+    # ── 5. Access のクエリで、同じ案件の値が食い違う案件 ──
+    # どの値で作ればよいか決められない（マスタに同じキーが 2 行あるなど）
+    if job.conflict:
+        return Decision(Status.CONFLICT, f"列: {job.conflict}")
+
+    # ── 6・7. タスクは無いが、作らない決まりの案件 ──
+    # マスタに無い（None）は、ここでは止めず、中身を組み立てるときに「マスタに無い」にする
+    if job.enabled is False:
         return Decision(Status.DISABLED, f"工事委託会社「{job.contractor}」が無効")
     if reason := exclusion_reason(job):
         return Decision(Status.EXCLUDED, reason)
 
-    # ── 7・8. 紐付けるコンタクトを決められない案件 ──
+    # ── 8・9. 紐付けるコンタクトを決められない案件 ──
     contact_ids = contacts.get(job.customer_id, [])
     if not contact_ids:
         return Decision(Status.NO_CONTACT, "" if job.customer_id else "お客様ID が空")

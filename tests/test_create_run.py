@@ -15,15 +15,13 @@ from comken import dry_run
 from comken.core.dates import today
 from comken.core.table import Table
 from comken.exceptions import ComkenError, SalesforceError, SalesforceInsertStoppedError
-from comken.toolbox.csv import CSV
 
 import src.create.decide as decide_module
-import src.create.excel_source as excel_module
 import src.create.find_tasks as salesforce_module
 import src.create.new_task as new_task_module
 import src.create.run as run_module
 import src.result as result_module
-from src.create.access import COL_TV_NEED, LEAD_DAYS_MASTER, OLD_KEY, OWNER_MASTER
+from src.create.access import COL_TV_NEED, OLD_KEY
 from src.create.blocking import BlockingRule
 from src.create.decide import OUTCOMES, Status
 from src.create.result_list import RESULT_NAME, Judgement
@@ -31,36 +29,30 @@ from src.create.run import run
 from src.result import Outcome, csv_path
 from src.salesforce import Contact, Task2
 from tests.fakes import (
-    RECEIPT_QUERY,
+    JOB_QUERY,
     FakeAccess,
     FakeSalesforce,
-    contractor_master,
     opened_in_excel,
     task,
     write_config,
-    write_salesforce_excel,
 )
 
 CON1 = {"Id": "CON1", "CustomerCode": "C1"}
 
 
-def job(
-    receipt_no: str,
-    customer_id: str,
-    *,
-    team: str = "班1",
-    remote_station: str = "",
-    **columns: object,
-) -> dict[str, object]:
-    """パススルークエリの 1 行。マスタにある値を既定にしてある。"""
+def job(receipt_no: str, customer_id: str, **columns: object) -> dict[str, object]:
+    """案件のクエリの 1 行。マスタから引いた値（日数・有効・作業会社ID・所有者ID）も入っている。"""
     return {
         "受付番号": receipt_no,
         "お客様ID": customer_id,
         "工事委託会社": "委託A",
-        "施工担当班": team,
+        "施工担当班": "班1",
         "管轄支店": "支店1",
-        "リモート局": remote_station,
         COL_TV_NEED: "否",  # 回線工事だけ
+        "日数": 15,
+        "有効": True,
+        "作業会社ID": "WC1",
+        "所有者ID": "USER1",
     } | columns
 
 
@@ -73,8 +65,10 @@ def setup(tmp_path, monkeypatch):
     FakeAccess.reset(Table([], []))
 
     def _run(rows: list[dict[str, object]], salesforce: FakeSalesforce) -> list[Judgement]:
-        FakeAccess.tables[RECEIPT_QUERY] = Table(list(rows[0]) if rows else [], rows)
+        FakeAccess.tables[JOB_QUERY] = Table(list(rows[0]) if rows else [], rows)
         monkeypatch.setattr(run_module, "Solution", lambda **_: salesforce)
+        # 作るタスクの本文と ID も、同じ config.ini から読む（テストで差し替えた後のもの）
+        monkeypatch.setattr(new_task_module, "config", run_module.config)
         return run()
 
     return _run
@@ -275,8 +269,6 @@ class TestBlockingTask:
         fields = salesforce_module.task_fields(self.RULES)
         monkeypatch.setattr(decide_module, "BLOCKING_RULES", self.RULES)
         monkeypatch.setattr(salesforce_module, "TASK_FIELDS", fields)
-        monkeypatch.setattr(excel_module, "TASK_FIELDS", fields)
-        monkeypatch.setattr(excel_module, "TASK_COLUMNS", [*fields, Task2.CREATED_DATE])
 
     @pytest.mark.parametrize(
         ("subject", "status", "body", "memo", "expected"),
@@ -319,19 +311,6 @@ class TestBlockingTask:
 
         reason = _row(result, "0123456789").reason
         assert reason == f"件名「種類A」・状況「完了」・{Task2.BODY} に「確認済み」"
-
-    def test_rule_table_works_from_excel(self, setup, tmp_path, monkeypatch) -> None:
-        self._use_rules(monkeypatch)
-        fields = {Task2.BODY: "折り返し", "Memo__c": "夜間希望"}
-        tasks = [task("T1", OLD_KEY, "C1", subject="連絡", status="保留", fields=fields)]
-        path = write_salesforce_excel(tmp_path / "salesforce.xlsx", tasks, [CON1])
-        config = write_config(
-            tmp_path, name="excel.ini", read_from_excel="true", excel_path=str(path)
-        )
-        monkeypatch.setattr(run_module, "config", config)
-        result = setup([job("0123456789", "C1")], FakeSalesforce(tasks=[], contacts=[]))
-
-        assert _status(result, "0123456789") == Status.BLOCKED
 
     @pytest.mark.parametrize(
         "conditions",
@@ -383,15 +362,15 @@ class TestBlockingTask:
 
         assert _status(result, "0123456789") == expected
 
-    def test_blocking_task_with_other_key_does_not_stop(self, setup) -> None:
-        """同じお客様でも、連携キーが別の案件のものの電話コンサルは見ない。"""
+    def test_blocking_task_with_other_key_stops(self, setup) -> None:
+        """連携キーに別の案件の番号が入った電話コンサルでも、同じお客様なら止める。"""
         salesforce = FakeSalesforce(
             tasks=[task("T1", "111111111101", "C1", subject="電話コンサル", status="対応中")],
             contacts=[CON1],
         )
         result = setup([job("0123456789", "C1")], salesforce)
 
-        assert _status(result, "0123456789") == Status.CREATED
+        assert _status(result, "0123456789") == Status.BLOCKED
 
     def test_blocking_task_not_started_is_not_created(self, setup) -> None:
         salesforce = FakeSalesforce(
@@ -449,12 +428,11 @@ class TestBlockingTask:
 
     def test_blocking_task_wins_over_disabled_contractor(self, setup) -> None:
         """マスタで無効より先に、電話コンサルの判定を出す。"""
-        FakeAccess.tables[LEAD_DAYS_MASTER.table] = contractor_master({"委託A": (15, False)})
         salesforce = FakeSalesforce(
             tasks=[task("T1", OLD_KEY, "C1", subject="電話コンサル", status="対応中")],
             contacts=[CON1],
         )
-        result = setup([job("0123456789", "C1")], salesforce)
+        result = setup([job("0123456789", "C1", 有効=False)], salesforce)
 
         assert _status(result, "0123456789") == Status.BLOCKED
 
@@ -496,18 +474,31 @@ class TestCreateTask:
         assert result[0].status == Status.CREATED
         assert result[0].task_id == "NEW1"
 
-    def test_body_extra_follows_config(self, setup, tmp_path, monkeypatch) -> None:
+    def test_body_follows_config(self, setup, tmp_path, monkeypatch) -> None:
         monkeypatch.setattr(
             run_module,
             "config",
-            write_config(tmp_path, name="extra.ini", body_extra="5日開けて下さい。"),
+            write_config(tmp_path, name="body.ini", body="{日付}以降。5日開けて下さい。"),
         )
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
         setup([job("0123456789", "C1")], salesforce)
 
-        assert salesforce.inserted[0][1][Task2.BODY] == (
-            "アポを2027/01/16以降でお願いします。5日開けて下さい。"
-        )
+        assert salesforce.inserted[0][1][Task2.BODY] == "2027/01/16以降。5日開けて下さい。"
+
+    @pytest.mark.parametrize(
+        ("body", "message"),
+        [("アポを{日にち}以降で", r"\{日付\} だけ"), ("回線/光テレビ", "「/」")],
+    )
+    def test_bad_body_stops_with_how_to_fix(
+        self, setup, tmp_path, monkeypatch, body, message
+    ) -> None:
+        """本文の { } の書き違いや「/」は、どこをどう直すかを付けて止まる。作らない。"""
+        monkeypatch.setattr(run_module, "config", write_config(tmp_path, name="bad.ini", body=body))
+        salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
+
+        with pytest.raises(ComkenError, match=message):
+            setup([job("0123456789", "C1")], salesforce)
+        assert salesforce.inserted == []
 
     def test_work_contents_differ_by_work_type(self, setup) -> None:
         """作業内容の ID は、回線工事と光テレビで config.ini の別の値を入れる。"""
@@ -519,34 +510,45 @@ class TestCreateTask:
             "作業内容2",
         ]
 
-    def test_blank_team_is_filled_from_remote_station(self, setup) -> None:
-        salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
-        setup([job("0123456789", "C1", team="", remote_station="局1")], salesforce)
-
-        assert salesforce.inserted[0][1][Task2.WORK_COMPANY] == "WC1"
-
     def test_blank_value_in_master_is_not_created(self, setup) -> None:
-        """マスタの行はあっても ID が空なら、空の所有者で作らず「マスタに無い」にする。"""
-        FakeAccess.set_master(OWNER_MASTER, {"支店1": ""})
+        """マスタに無い・ID が空（クエリでは空）なら、空の所有者で作らず「マスタに無い」にする。"""
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
-        result = setup([job("0123456789", "C1")], salesforce)
-
-        assert result[0].status == Status.NO_MASTER
-        assert salesforce.inserted == []
-
-    def test_value_missing_from_master_is_not_created(self, setup) -> None:
-        FakeAccess.set_master(OWNER_MASTER, {"支店2": "USER2"})
-        salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
-        result = setup([job("0123456789", "C1")], salesforce)
+        result = setup([job("0123456789", "C1", 所有者ID="")], salesforce)
 
         assert result[0].status == Status.NO_MASTER
         assert "管轄支店「支店1」" in result[0].reason
         assert salesforce.inserted == []
 
-    def test_lead_days_from_master(self, setup) -> None:
-        FakeAccess.tables[LEAD_DAYS_MASTER.table] = contractor_master({"委託A": (31, True)})
+    @pytest.mark.parametrize(
+        ("columns", "reason"),
+        [
+            ({"日数": "", "有効": ""}, "工事委託会社「委託A」"),
+            ({"作業会社ID": ""}, "施工担当班「班1」"),
+            ({"作業会社ID": "", "施工担当班": ""}, "施工担当班が空"),
+        ],
+    )
+    def test_value_missing_from_master_is_not_created(self, setup, columns, reason) -> None:
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
-        setup([job("0123456789", "C1")], salesforce)
+        result = setup([job("0123456789", "C1", **columns)], salesforce)
+
+        assert result[0].status == Status.NO_MASTER
+        assert reason in result[0].reason
+        assert salesforce.inserted == []
+
+    def test_conflicting_rows_are_not_created(self, setup) -> None:
+        """同じ案件の行で値が食い違う（マスタに同じキーが 2 行ある）と、作らずに確かめてもらう。"""
+        salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
+        result = setup(
+            [job("0123456789", "C1"), job("0123456789", "C1", 所有者ID="USER2")], salesforce
+        )
+
+        assert (result[0].status, result[0].reason) == (Status.CONFLICT, "列: 所有者ID")
+        assert result[0].outcome == Outcome.NEEDS_CHECK
+        assert salesforce.inserted == []
+
+    def test_lead_days_from_master(self, setup) -> None:
+        salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
+        setup([job("0123456789", "C1", 日数=31)], salesforce)
 
         assert salesforce.inserted[0][1][Task2.BODY].startswith("アポを2027/02/01以降")
 
@@ -591,9 +593,10 @@ class TestNotCreatedByRule:
     """タスクが無くても作らない決まりの案件。もうあるタスクを先に調べるので、理由を見分けられる。"""
 
     def test_disabled_contractor_is_not_created(self, setup) -> None:
-        FakeAccess.tables[LEAD_DAYS_MASTER.table] = contractor_master({"委託A": (15, False)})
         salesforce = FakeSalesforce(tasks=[task("T1", "012345678901", "C1")], contacts=[CON1])
-        result = setup([job("0123456789", "C1"), job("0123456780", "C1")], salesforce)
+        result = setup(
+            [job("0123456789", "C1", 有効=False), job("0123456780", "C1", 有効=False)], salesforce
+        )
 
         assert _status(result, "0123456789") == Status.MATCHED_BY_KEY
         assert _status(result, "0123456780") == Status.DISABLED
@@ -742,7 +745,7 @@ class TestStopped:
         def broken_write(*_: object) -> None:
             raise PermissionError("CSV を開いている")
 
-        monkeypatch.setattr(run_module, "write_result_list", broken_write)
+        monkeypatch.setattr(result_module, "write_csv", broken_write)
         salesforce = FakeSalesforce(tasks=[], contacts=[])
         salesforce.disconnected_contacts = {"CON1"}
 
@@ -850,20 +853,6 @@ class TestStopsBeforeReadingAccess:
         with pytest.raises(SalesforceError, match="ログイン"):
             run()
 
-    def test_bad_excel_stops_first(self, setup, tmp_path, monkeypatch) -> None:
-        path = write_salesforce_excel(
-            tmp_path / "salesforce.xlsx", [], [], task_columns=["Id", "LinkKey__c"]
-        )
-        monkeypatch.setattr(
-            run_module,
-            "config",
-            write_config(tmp_path, name="excel.ini", read_from_excel="true", excel_path=str(path)),
-        )
-        self._access_must_not_open(monkeypatch)
-
-        with pytest.raises(ComkenError, match="見出しがありません"):
-            run()
-
 
 class TestCreatedDays:
     """作成日が TASK_CREATED_DAYS 日より前のタスクは、無いものとして扱う。"""
@@ -879,102 +868,6 @@ class TestCreatedDays:
         assert _status(result, "0123456789") == Status.CREATED
 
 
-class TestReadFromExcel:
-    """本番の API がまだ使えない間は、Excel から読み、作るタスクは取り込み用の CSV に書く。"""
-
-    def _use_excel(self, tmp_path, monkeypatch, tasks, contacts, **kwargs) -> None:
-        path = write_salesforce_excel(tmp_path / "salesforce.xlsx", tasks, contacts, **kwargs)
-        monkeypatch.setattr(
-            run_module,
-            "config",
-            write_config(tmp_path, name="excel.ini", read_from_excel="true", excel_path=str(path)),
-        )
-
-    def test_judges_from_excel_without_salesforce(self, setup, tmp_path, monkeypatch) -> None:
-        self._use_excel(
-            tmp_path,
-            monkeypatch,
-            tasks=[
-                task("T1", "012345678901", "C1"),
-                task("T2", OLD_KEY, "C2", subject="日程調整依頼（回線）"),
-                task("T3", OLD_KEY, "C4", subject="電話コンサル", status="対応中"),
-                task("T4", "", "C5", subject="住所確認", status="対応中"),
-            ],
-            contacts=[CON1, {"Id": "CON3", "CustomerCode": "C3"}],
-        )
-        salesforce = FakeSalesforce(tasks=[], contacts=[])
-        result = setup(
-            [
-                job("0123456789", "C1"),
-                job("1111111111", "C2"),
-                job("2222222222", "C3"),
-                job("3333333333", "C4"),
-                job("4444444444", "C5"),
-            ],
-            salesforce,
-        )
-
-        assert _status(result, "4444444444") == Status.BLOCKED
-        assert _status(result, "0123456789") == Status.MATCHED_BY_KEY
-        assert _status(result, "1111111111") == Status.MATCHED_BY_CUSTOMER
-        assert _status(result, "2222222222") == Status.TO_CREATE
-        assert _status(result, "3333333333") == Status.BLOCKED
-        # Salesforce には繋がない（聞かない・作らない）
-        assert salesforce.soqls == []
-        assert salesforce.inserted == []
-
-    def test_old_task_in_excel_is_ignored(self, setup, tmp_path, monkeypatch) -> None:
-        """Excel から読むときも、作成日が TASK_CREATED_DAYS 日より前のタスクは見ない。"""
-        old = (today() - dt.timedelta(days=31)).isoformat() + "T03:00:00.000Z"
-        self._use_excel(
-            tmp_path,
-            monkeypatch,
-            tasks=[task("T1", "012345678901", "C1", created=old)],
-            contacts=[CON1],
-        )
-
-        result = setup([job("0123456789", "C1")], FakeSalesforce(tasks=[], contacts=[]))
-
-        assert _status(result, "0123456789") == Status.TO_CREATE
-
-    def test_tasks_to_create_are_written_for_web_import(self, setup, tmp_path, monkeypatch) -> None:
-        self._use_excel(tmp_path, monkeypatch, tasks=[], contacts=[CON1])
-        setup(
-            [job("0123456789", "C1"), job("1111111111", "C9")],
-            FakeSalesforce(tasks=[], contacts=[]),
-        )
-
-        (path,) = (tmp_path / "out").glob("取り込むタスク_*.csv")
-        with CSV(path, read_only=True) as csv:
-            rows = csv.read().to_rows()
-        # 作る案件の 1 件だけ（コンタクトが無い案件は入らない）
-        assert [(row[Task2.LINK_KEY], row[Task2.SUBJECT], row[Task2.CONTACT]) for row in rows] == [
-            ("012345678901", "日程調整依頼（回線）", "CON1")
-        ]
-
-    def test_missing_column_stops(self, setup, tmp_path, monkeypatch) -> None:
-        self._use_excel(
-            tmp_path, monkeypatch, tasks=[], contacts=[], task_columns=["Id", Task2.LINK_KEY]
-        )
-
-        with pytest.raises(ComkenError, match=r"タスク.*見出しがありません"):
-            setup([job("0123456789", "C1")], FakeSalesforce(tasks=[], contacts=[]))
-
-    def test_import_list_is_written_in_dry_run(self, setup, tmp_path, monkeypatch) -> None:
-        """取り込む CSV は dry-run でも書く（作らずに中身を確かめるため）。"""
-        self._use_excel(tmp_path, monkeypatch, tasks=[], contacts=[CON1])
-
-        with dry_run():
-            setup([job("0123456789", "C1")], FakeSalesforce(tasks=[], contacts=[]))
-
-        (path,) = (tmp_path / "out").glob("取り込むタスク_*.csv")
-        with CSV(path, read_only=True) as csv:
-            rows = csv.read().to_rows()
-        assert [(row[Task2.LINK_KEY], row[Task2.SUBJECT], row[Task2.CONTACT]) for row in rows] == [
-            ("012345678901", "日程調整依頼（回線）", "CON1")
-        ]
-
-
 class TestReviewFixes:
     @pytest.mark.parametrize("receipt_no", ["123456789", "01234567890", "01234567A9"])
     def test_receipt_no_not_10_digits_is_not_created(self, setup, receipt_no) -> None:
@@ -984,17 +877,3 @@ class TestReviewFixes:
 
         assert _status(result, receipt_no) == Status.BAD_RECEIPT_NO
         assert salesforce.inserted == []
-
-    def test_numeric_cell_in_excel_stops(self, setup, tmp_path, monkeypatch) -> None:
-        """Excel の連携キーが数値だと先頭の 0 が消えて見つけられないので、止まる。"""
-        tasks = [task("T1", "012345678901", "C1")]
-        tasks[0]["Key"] = 12345678901  # type: ignore[assignment]  # 数値のセル
-        path = write_salesforce_excel(tmp_path / "salesforce.xlsx", tasks, [CON1])
-        monkeypatch.setattr(
-            run_module,
-            "config",
-            write_config(tmp_path, name="excel.ini", read_from_excel="true", excel_path=str(path)),
-        )
-
-        with pytest.raises(ComkenError, match="数値になっています"):
-            setup([job("0123456789", "C1")], FakeSalesforce(tasks=[], contacts=[]))

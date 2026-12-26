@@ -14,7 +14,8 @@ class Task2:
     SUBJECT = "Subject__c"
     LINK_KEY = "LinkKey__c"  # 連携キー
     CONTACT = "Contact__c"
-    BODY = "Body__c"
+    # オーダー（本文。ロングテキストエリア）。社内で聞いた名前（2026-12-26）
+    BODY = "Order__c"
     WORK_COMPANY = "WorkCompany__c"
     OWNER_ID = "OwnerId"
     # タスクの状況（対応中・未着手など）。社内で確かめた名前（2026-12-21）
@@ -38,8 +39,6 @@ class Task2:
     RECORD_TYPE_ID = "RecordTypeId"  # レコードタイプ
     # ── 作らない条件の表（src/create/blocking.py）だけで見る項目は、ここに足す ──
     # 例: MEMO = "Memo__c"  → 表には Task2.MEMO と書く
-    # API が使えない間に読む Excel の、テーブル名（「テーブル デザイン」で付ける名前）
-    TABLE = "タスク"
 
 
 class Contact:
@@ -48,8 +47,6 @@ class Contact:
     OBJECT = "Contact"
     # カスタマーコード（お客様ID）。タスク2 と同じ名前の項目
     CUSTOMER_CODE = "CustomerCode__c"
-    # API が使えない間に読む Excel の、テーブル名
-    TABLE = "コンタクト"
 
 
 def soql_list(values: list[str]) -> str:

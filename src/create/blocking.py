@@ -45,7 +45,7 @@ class BlockingRule:
 #   statuses  状況（どれか）。書かなければ標準の「対応中・未着手」
 #   contains  {見る項目: [言葉（どれか）]}。項目は src/salesforce.py の Task2 にあるもの。
 #             無い項目は、先に Task2 へ API 名を 1 行足してから、ここに Task2.○○ と書く。
-#             書いた項目は、自動で Salesforce から取る（Excel から読むときは、その見出しも要る）
+#             書いた項目は、自動で Salesforce から取る
 #
 # ━━ サンプル（# を外して下の BLOCKING_RULES の中に写し、言葉を直して使う） ━━
 #

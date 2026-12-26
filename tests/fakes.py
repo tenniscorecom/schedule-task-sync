@@ -23,19 +23,10 @@ from comken.exceptions import (
 )
 from comken.runtime import is_dry_run
 
-from src.create.access import (
-    ENABLED_MASTER,
-    LEAD_DAYS_MASTER,
-    OLD_KEY,
-    OWNER_MASTER,
-    TEAM_MASTER,
-    WORK_COMPANY_MASTER,
-    Master,
-)
 from src.salesforce import Contact, Task2
 
 # テスト用の config.ini に書く、案件のクエリ名
-RECEIPT_QUERY = "QP_受付"
+JOB_QUERY = "Q_タスク作成"
 
 # config.ini.example と同じ件名の言葉（write_config で書く値）
 SUBJECT = "日程調整依頼"
@@ -96,15 +87,16 @@ class FakeSalesforce:
             return
         assert f"FROM {Task2.OBJECT}\n" in soql
         keys = _in_values(soql, Task2.LINK_KEY)
-        # 旧連携キーと空のタスクは、その条件と一緒に聞いたときだけ、カスタマーコードで当たる
-        by_customer = (
-            f"({Task2.LINK_KEY} = '{OLD_KEY}' OR {Task2.LINK_KEY} = null)"
-            f" AND {Task2.CUSTOMER_CODE} IN ("
-        )
-        customers = _in_values(soql, Task2.CUSTOMER_CODE) if by_customer in soql else set()
+        customers = _in_values(soql, Task2.CUSTOMER_CODE)
+        # お客様ID の条件に、連携キーの条件（= '値' / = null）も付いていれば、それも当てはめる
+        key_equals = set(re.findall(rf"{Task2.LINK_KEY} = '([^']*)'", soql))
+        if f"{Task2.LINK_KEY} = null" in soql:
+            key_equals.add("")
         for task in _recent_tasks(self.tasks, soql):
-            found = task["Key"] in (OLD_KEY, "") and task["CustomerCode"] in customers
-            if task["Key"] not in keys and not found:
+            by_customer = task["CustomerCode"] in customers and (
+                not key_equals or task["Key"] in key_equals
+            )
+            if task["Key"] not in keys and not by_customer:
                 continue
             row = {"Id": task["Id"]}
             # SELECT に書いていない項目は返らない（書き忘れをテストで見つけるため）
@@ -202,37 +194,14 @@ def task(
     } | (fields or {})
 
 
-def _master(master: Master, pairs: dict[str, object]) -> Table:
-    return Table(
-        [master.key, master.value], [{master.key: k, master.value: v} for k, v in pairs.items()]
-    )
-
-
-def contractor_master(contractors: dict[str, tuple[object, object]]) -> Table:
-    """工事委託会社のマスタ。会社ごとに（日数, 有効）。"""
-    return Table(
-        [LEAD_DAYS_MASTER.key, LEAD_DAYS_MASTER.value, ENABLED_MASTER.value],
-        [
-            {
-                LEAD_DAYS_MASTER.key: name,
-                LEAD_DAYS_MASTER.value: days,
-                ENABLED_MASTER.value: enabled,
-            }
-            for name, (days, enabled) in contractors.items()
-        ],
-    )
-
-
 def write_config(
     folder: Path,
     *,
     name: str = "config.ini",
     sandbox: str = "true",
-    read_from_excel: str = "false",
-    excel_path: str = "./salesforce.xlsx",
-    receipt_query: str = RECEIPT_QUERY,
+    job_query: str = JOB_QUERY,
     created_days: str = "30",
-    body_extra: str = "",
+    body: str = "アポを{日付}以降でお願いします。",
     new_subject: str = "{日程調整}（{工事}）",
 ) -> Config:
     """テスト用の config.ini を書いて、読み込んだ Config を返す。
@@ -244,13 +213,11 @@ def write_config(
     path.write_text(
         "[SALESFORCE]\n"
         f"SANDBOX = {sandbox}\n"
-        f"READ_FROM_EXCEL = {read_from_excel}\n"
-        f"EXCEL_PATH = {excel_path}\n"
         f"TASK_CREATED_DAYS = {created_days}\n"
         "\n"
         "[ACCESS]\n"
         "DATABASE_PATH = ./受付.accdb\n"
-        f"RECEIPT_QUERY = {receipt_query}\n"
+        f"JOB_QUERY = {job_query}\n"
         "\n"
         "[RESULT]\n"
         "OUTPUT_FOLDER = ./out\n"
@@ -262,17 +229,17 @@ def write_config(
         f"NEW = {new_subject}\n"
         "\n"
         "[NEW_TASK]\n"
-        f"BODY_EXTRA = {body_extra}\n",
+        f"BODY = {body}\n"
+        "RECORD_TYPE_ID = RT1\n"
+        "LINE_WORK_CONTENTS_ID = 作業内容1\n"
+        "TV_WORK_CONTENTS_ID = 作業内容2\n",
         encoding="utf-8",
     )
     return Config(path)
 
 
 class FakeAccess:
-    """``read_table`` で、名前ごとに決まった表を返す偽の AccessDatabase。
-
-    マスタは、どの案件でもタスクを作れる中身を最初から入れておく（テストで差し替える）。
-    """
+    """``read_table`` で、名前ごとに決まった表を返す偽の AccessDatabase。"""
 
     tables: ClassVar[dict[str, Table]] = {}
 
@@ -290,61 +257,7 @@ class FakeAccess:
 
     @classmethod
     def reset(cls, jobs: Table) -> None:
-        cls.tables = {
-            RECEIPT_QUERY: jobs,
-            LEAD_DAYS_MASTER.table: contractor_master({"委託A": (15, True)}),
-            WORK_COMPANY_MASTER.table: _master(WORK_COMPANY_MASTER, {"班1": "WC1"}),
-            OWNER_MASTER.table: _master(OWNER_MASTER, {"支店1": "USER1"}),
-            TEAM_MASTER.table: _master(TEAM_MASTER, {"局1": "班1"}),
-        }
-
-    @classmethod
-    def set_master(cls, master: Master, pairs: dict[str, object]) -> None:
-        cls.tables[master.table] = _master(master, pairs)
-
-
-def write_salesforce_excel(
-    path: Path,
-    tasks: list[dict[str, str]],
-    contacts: list[dict[str, str]],
-    *,
-    task_columns: list[str] | None = None,
-) -> Path:
-    """Salesforce から書き出したタスク2・コンタクトの Excel（テーブル 2 つ）を書く。
-
-    行は task() と、{"Id", "CustomerCode"} の dict で渡す（偽の Salesforce と同じ形）。
-    """
-    from openpyxl import Workbook
-    from openpyxl.worksheet.table import Table as ExcelTable
-
-    from src.create.excel_source import TASK_COLUMNS
-    from src.create.find_tasks import CONTACT_FIELDS
-
-    task_columns = task_columns or TASK_COLUMNS
-    task_keys = {
-        "Id": "Id",
-        Task2.LINK_KEY: "Key",
-        Task2.SUBJECT: "Subject",
-        Task2.STATUS: "Status",
-        Task2.CONTACT: "Contact",
-        Task2.CUSTOMER_CODE: "CustomerCode",
-        Task2.CREATED_DATE: "Created",
-    }
-    contact_keys = {"Id": "Id", Contact.CUSTOMER_CODE: "CustomerCode"}
-    book = Workbook()
-    book.remove(book.active)
-    for name, columns, keys, rows in [
-        ("タスク", task_columns, task_keys, tasks),
-        ("コンタクト", CONTACT_FIELDS, contact_keys, contacts),
-    ]:
-        sheet = book.create_sheet(name)
-        sheet.append(columns)
-        for row in rows:
-            sheet.append([row[keys.get(column, column)] for column in columns])
-        last = sheet.cell(row=max(len(rows) + 1, 2), column=len(columns)).coordinate
-        sheet.add_table(ExcelTable(displayName=name, ref=f"A1:{last}"))
-    book.save(path)
-    return path
+        cls.tables = {JOB_QUERY: jobs}
 
 
 @contextmanager

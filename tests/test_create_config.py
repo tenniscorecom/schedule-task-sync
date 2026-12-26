@@ -11,13 +11,22 @@ import main as main_module
 import src.create.run as run_module
 from src.create.access import LINE_WORK, Job
 from src.create.decide import Status
-from src.create.result_list import Judgement, write_result_list
-from src.result import Outcome
+from src.create.result_list import RESULT_NAME, Judgement
+from src.result import Outcome, report
 from tests.fakes import FakeAccess, FakeSalesforce, write_config
 
 
 @pytest.mark.parametrize("command", ["create", "switch"])
-@pytest.mark.parametrize(("options", "expected"), [([], True), (["--execute"], False)])
+@pytest.mark.parametrize(
+    ("options", "expected"),
+    [
+        ([], True),
+        (["--execute"], False),
+        (["--debug"], True),
+        (["--execute", "--debug"], False),
+        (["--debug", "--execute"], False),
+    ],
+)
 def test_only_execute_turns_dry_run_off(monkeypatch, command, options, expected) -> None:
     seen: list[bool] = []
     monkeypatch.setattr(main_module, f"run_{command}", lambda: seen.append(is_dry_run()) or [])
@@ -45,7 +54,7 @@ class TestRunSettings:
 
         assert received == {"sandbox": value == "true"}
 
-    def test_receipt_query_is_read_from_config(self, tmp_path, monkeypatch) -> None:
+    def test_job_query_is_read_from_config(self, tmp_path, monkeypatch) -> None:
         requested: list[str] = []
 
         class RecordingAccess(FakeAccess):
@@ -53,9 +62,7 @@ class TestRunSettings:
                 requested.append(source)
                 return super().read_table(source)
 
-        monkeypatch.setattr(
-            run_module, "config", write_config(tmp_path, receipt_query="Q_別のクエリ")
-        )
+        monkeypatch.setattr(run_module, "config", write_config(tmp_path, job_query="Q_別のクエリ"))
         monkeypatch.setattr(run_module, "AccessDatabase", RecordingAccess)
         monkeypatch.setattr(
             run_module, "Solution", lambda **_: FakeSalesforce(tasks=[], contacts=[])
@@ -80,10 +87,9 @@ def test_result_file_name_shows_dry_run(tmp_path, dry_run_on) -> None:
         branch="支店A",
     )
     with dry_run(dry_run_on):
-        path = write_result_list([Judgement(job, Status.TO_CREATE)], tmp_path)
+        report([Judgement(job, Status.TO_CREATE)], [], tmp_path, RESULT_NAME)
 
-    assert path is not None
-    assert path.exists()
+    (path,) = tmp_path.iterdir()
     assert path.name.endswith("_dry-run.csv") == dry_run_on
 
 
@@ -120,7 +126,16 @@ def test_time_is_logged_even_when_stopped(monkeypatch, caplog) -> None:
 
 
 @pytest.mark.parametrize(
-    "argv", [[], ["sync"], ["create", "switch"], ["create", "--exec"], ["--execute"]]
+    "argv",
+    [
+        [],
+        ["sync"],
+        ["create", "switch"],
+        ["create", "--exec"],
+        ["--execute"],
+        ["create", "--execute", "--execute"],
+        ["create", "--debug", "--debug"],
+    ],
 )
 def test_without_command_shows_usage(argv, monkeypatch) -> None:
     """引数が無い・違うときは、どちらも動かさず、終了コード 2 で終わる。"""

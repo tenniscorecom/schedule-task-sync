@@ -1,23 +1,16 @@
 """案件に日程調整依頼タスク（タスク2）が無ければ作る。全体の流れ。
 
-0. 止まる原因（出力先・その日の CSV を上書きできるか・Excel の中身・Salesforce へのログイン）を、
-   先にまとめて確かめる
-1. Access から案件とマスタを読み、全部の案件を「未判定」として結果に並べる
-   （光テレビも要る行は、回線工事と光テレビの 2 件になる）
+0. 止まる原因（出力先・その日の CSV を上書きできるか・Salesforce へのログイン）を、先に確かめる
+1. Access のクエリで案件を読み（マスタの値もクエリで引いてある）、全部の案件を「未判定」として
+   結果に並べる（光テレビも要る行は、回線工事と光テレビの 2 件になる）
 2. 案件 500 件ずつ、そのタスクとコンタクトを Salesforce から取り、案件ごとに判定する
-3. 作る案件は、マスタから本文・作業会社・所有者を組み立てて作る（comken が 200 件ずつ送る）
-   （本番の API がまだ使えない間は、2 を Excel から読み、3 は Web から取り込む CSV に書く）
+3. 作る案件は、本文・作業会社・所有者などを組み立てて作る（comken が 200 件ずつ送る）
 4. 結果ごとの件数をログに出し、全部の案件の結果を CSV に書く（途中で止まっても書く）
 """
 
-import datetime as dt
 import logging
-from collections.abc import Callable
-from contextlib import ExitStack
-from functools import partial
 
 from comken import config
-from comken.core.dates import today
 from comken.exceptions import (
     SalesforceInsertError,
     SalesforceInsertStoppedError,
@@ -28,18 +21,11 @@ from comken.toolbox.access import AccessDatabase
 from comken.toolbox.salesforce.client import SalesforceBase
 from comken.toolbox.salesforce.sites import Solution
 
-from src.create.access import LINE_WORK, TV_WORK, Job, Masters, read_masters, to_jobs
+from src.create.access import LINE_WORK, TV_WORK, Job, to_jobs
 from src.create.decide import Status, Subjects, decide
-from src.create.excel_source import ExcelSource
 from src.create.find_tasks import Task, find_contacts, find_tasks
 from src.create.new_task import MissingMasterError, build_task
-from src.create.result_list import (
-    IMPORT_NAME,
-    RESULT_NAME,
-    Judgement,
-    write_import_list,
-    write_result_list,
-)
+from src.create.result_list import RESULT_NAME, Judgement
 from src.result import Outcome, check_writable, report, report_on_error
 from src.salesforce import Task2
 
@@ -63,70 +49,47 @@ OUTCOME_ORDER = [
 def run() -> list[Judgement]:
     """案件とタスクを突き合わせ、足りないタスクを作り、案件ごとの判定を返す。"""
     # ── 0. 止まる原因は、Access を読む前にまとめて確かめる ──
-    # （出力先・CSV・Excel の中身・Salesforce へのログイン。途中で止まると読み直しになる）
+    # （出力先・CSV・Salesforce へのログイン。途中で止まると読み直しになる）
     subjects = Subjects(
         schedule=config.SUBJECT.SCHEDULE,
         words={LINE_WORK: config.SUBJECT.LINE, TV_WORK: config.SUBJECT.TV},
         new_format=config.SUBJECT.NEW,
     )
-    # 本文の後ろに付ける文（空でもよい）
-    body_extra = config.NEW_TASK.BODY_EXTRA
     created_days = config.SALESFORCE.TASK_CREATED_DAYS
+    folder = config.RESULT.OUTPUT_FOLDER
     # 出力先は最後に使うので、先に作っておく（作れない場所なら、ここで止まる）
-    config.RESULT.OUTPUT_FOLDER.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
     # その日の CSV を Excel で開いたままだと、タスクを作った後に結果を書けないので、先に止まる
-    check_writable(config.RESULT.OUTPUT_FOLDER, RESULT_NAME)
-    if config.SALESFORCE.READ_FROM_EXCEL:
-        check_writable(config.RESULT.OUTPUT_FOLDER, IMPORT_NAME, mark_dry_run=False)
-    with ExitStack() as stack:
-        salesforce: SalesforceBase | None = None
-        if config.SALESFORCE.READ_FROM_EXCEL:
-            # 本番の API がまだ使えない間: Salesforce に繋がず、Excel から読む
-            created_since = today() - dt.timedelta(days=created_days)
-            source = ExcelSource(config.SALESFORCE.EXCEL_PATH, created_since)
-            read_tasks, read_contacts = source.find_tasks, source.find_contacts
-        else:
-            # ここでログインする（認証情報が無い・違うなら、ここで止まる）
-            salesforce = stack.enter_context(Solution(sandbox=config.SALESFORCE.SANDBOX))
-            read_tasks = partial(find_tasks, salesforce, created_days=created_days)
-            read_contacts = partial(find_contacts, salesforce)
-
-        # ── 1. Access から、マスタと案件を読む ──
+    check_writable(folder, RESULT_NAME)
+    # ここでログインする（認証情報が無い・違うなら、ここで止まる）
+    with Solution(sandbox=config.SALESFORCE.SANDBOX) as salesforce:
+        # ── 1. Access のクエリで、案件を読む ──
         with AccessDatabase(config.ACCESS.DATABASE_PATH) as access:
-            masters = read_masters(access)
-            # 案件もマスタも Access から読む（マスタが Access にあるので、案件も Access 経由にする）
-            jobs = to_jobs(access.read_table(config.ACCESS.RECEIPT_QUERY), masters)
+            jobs = to_jobs(access.read_table(config.ACCESS.JOB_QUERY))
 
         # 全部の案件を「未判定」で先に並べておく。どこで止まっても、全部の案件が CSV に残る
         result = [Judgement(job, Status.NOT_JUDGED) for job in jobs]
         try:
             # ── 2. 今のタスクと突き合わせ、案件ごとにどうするかを決める ──
-            judge_all(read_tasks, read_contacts, result, masters, subjects, body_extra)
+            judge_all(salesforce, result, subjects, created_days)
             # 同じタスクを 2 つ作らないよう、連携キーが同じ案件を 1 件にしぼる
             mark_same_keys(result)
             # ── 3. 「作成対象」になった案件のタスクを作る ──
-            if salesforce is None:
-                # Excel から読んだときは送らずに、Salesforce の Web 画面から取り込む CSV に書く
-                if path := write_import_list(result, config.RESULT.OUTPUT_FOLDER):
-                    logger.info("Web から取り込むタスクの CSV を書きました: %s", path)
-            else:
-                create_tasks(salesforce, result)
+            create_tasks(salesforce, result)
         except BaseException:
             # 途中で止まった（Ctrl+C も含む）。そこまでの結果を残してから、元のエラーで止まる
-            report_on_error(result, OUTCOME_ORDER, write_result_list, config.RESULT.OUTPUT_FOLDER)
+            report_on_error(result, OUTCOME_ORDER, folder, RESULT_NAME)
             raise
     # ── 4. 結果をログと CSV に出す ──
-    report(result, OUTCOME_ORDER, write_result_list, config.RESULT.OUTPUT_FOLDER)
+    report(result, OUTCOME_ORDER, folder, RESULT_NAME)
     return result
 
 
 def judge_all(
-    read_tasks: Callable[[list[str], list[str]], list[Task]],
-    read_contacts: Callable[[list[str]], dict[str, list[str]]],
+    salesforce: SalesforceBase,
     result: list[Judgement],
-    masters: Masters,
     subjects: Subjects,
-    body_extra: str,
+    created_days: int,
 ) -> None:
     """500 件ずつ、タスクとコンタクトを取って判定し、結果の「未判定」を置き換える。"""
     for start in range(0, len(result), CHUNK_SIZE):
@@ -136,11 +99,13 @@ def judge_all(
         # 200 件ずつに分けたときに別の分割にまたがって同じコンタクトの Id が 2 回入り、
         # 「コンタクトが複数ある」になってタスクを作らない。順番を保ったまま重複を除く
         customer_ids = list(dict.fromkeys(job.customer_id for job in chunk if job.customer_id))
-        tasks = read_tasks([job.link_key for job in chunk], customer_ids)
-        contacts = read_contacts(customer_ids)
+        tasks = find_tasks(
+            salesforce, [job.link_key for job in chunk], customer_ids, created_days=created_days
+        )
+        contacts = find_contacts(salesforce, customer_ids)
         # 取ったタスクとコンタクトを使って、1 件ずつ判定する
         result[start : start + CHUNK_SIZE] = [
-            judge(job, tasks, contacts, masters, subjects, body_extra) for job in chunk
+            judge(job, tasks, contacts, subjects) for job in chunk
         ]
 
 
@@ -148,18 +113,16 @@ def judge(
     job: Job,
     tasks: list[Task],
     contacts: dict[str, list[str]],
-    masters: Masters,
     subjects: Subjects,
-    body_extra: str,
 ) -> Judgement:
     """案件 1 件を判定し、作るならタスクの中身まで組み立てる。"""
-    decision = decide(job, tasks, contacts, masters, subjects)
+    decision = decide(job, tasks, contacts, subjects)
     # 作らない案件は、判定と理由だけを残して終わり
     if decision.status != Status.TO_CREATE:
         return Judgement(job, decision.status, decision.reason, decision.task_id)
     # 作る案件は、タスクに入れる中身をここで組み立てておく（まだ送らない）
     try:
-        record = build_task(job, decision.contact_id, masters, subjects, body_extra)
+        record = build_task(job, decision.contact_id, subjects)
     except MissingMasterError as error:
         # 引く値がマスタに無いと中身を決められないので、作らずに理由を残す
         return Judgement(job, Status.NO_MASTER, str(error))

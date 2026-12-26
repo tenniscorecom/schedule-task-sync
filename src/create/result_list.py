@@ -1,19 +1,13 @@
-"""結果の CSV。クエリで取った案件を 1 件ずつ、タスクをどうしたかと理由を書く。"""
+"""結果の CSV の 1 行。クエリで取った案件を 1 件ずつ、タスクをどうしたかと理由を書く。"""
 
-import logging
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 from src.create.access import Job
 from src.create.decide import OUTCOMES
-from src.result import Outcome, write_csv
-
-logger = logging.getLogger(__name__)
 
 # 書く CSV の名前（日付の前の部分）
 RESULT_NAME = "タスク作成結果"
-IMPORT_NAME = "取り込むタスク"
 
 
 @dataclass
@@ -41,26 +35,12 @@ class Judgement:
         task = f"タスク {self.task_id}" if self.task_id else ""
         return "：".join(part for part in (self.status, self.reason, task) if part)
 
-
-def write_result_list(result: list[Judgement], folder: Path) -> Path | None:
-    """全部の案件を CSV に書き、書いたファイルを返す。案件が 0 件なら書かない。"""
-    rows = [
-        {
-            "お客様ID": row.job.customer_id,
-            "受付番号": row.job.receipt_no,
-            "カテゴリー": row.job.work_type_name,  # 回線工事か光テレビか
-            "結果": row.outcome,
-            "理由": row.detail,
+    def to_row(self) -> dict[str, Any]:
+        """結果の CSV の 1 行。"""
+        return {
+            "お客様ID": self.job.customer_id,
+            "受付番号": self.job.receipt_no,
+            "カテゴリー": self.job.work_type_name,  # 回線工事か光テレビか
+            "結果": self.outcome,
+            "理由": self.detail,
         }
-        for row in result
-    ]
-    return write_csv(rows, folder, RESULT_NAME)
-
-
-def write_import_list(result: list[Judgement], folder: Path) -> Path | None:
-    """作るタスクを、Salesforce の Web 画面（データインポートウィザード）で取り込む CSV に書く。
-
-    見出しは API 名。取り込むときに項目の対応付けを確かめる。作るタスクが 0 件なら書かない。
-    """
-    records = [row.record for row in result if row.outcome == Outcome.NOT_SENT]
-    return write_csv(records, folder, IMPORT_NAME, mark_dry_run=False)

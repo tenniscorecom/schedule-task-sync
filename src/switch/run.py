@@ -3,10 +3,9 @@
 0. 止まる原因（出力先・その日の CSV を上書きできるか・Salesforce へのログイン）を、先に確かめる
 1. 工事準備完了日が入っていて、まだ切り替えていないタスクを Salesforce から取る
 2. 件名・本文・状況・プライオリティを 1 件ずつ書き換える
+   （本文に足すと文字数の上限を超えるタスクは、本文だけ変えない）
 3. 結果ごとの件数をログに出し、全部のタスクの結果と変える前の中身を CSV に書く
    （途中で止まっても書く）
-
-本番の API がまだ使えない間は、1 を Excel から読み、2 は Web から取り込む CSV に書く。
 """
 
 import logging
@@ -19,15 +18,8 @@ from comken.toolbox.salesforce.sites import Solution
 
 from src.result import Outcome, check_writable, report, report_on_error
 from src.salesforce import Task2
-from src.switch.excel_source import read_ready_tasks
 from src.switch.main_task import build_changes, find_ready_tasks
-from src.switch.result_list import (
-    IMPORT_NAME,
-    RESULT_NAME,
-    Switch,
-    write_import_list,
-    write_result_list,
-)
+from src.switch.result_list import RESULT_NAME, Switch
 
 logger = logging.getLogger(__name__)
 
@@ -40,26 +32,17 @@ HTTP_SERVER_ERROR = 500
 def run() -> list[Switch]:
     """対象のタスクを本タスクに切り替え、タスクごとの結果を返す。"""
     # ── 0. 止まる原因は、タスクを変える前に確かめる ──
+    folder = config.RESULT.OUTPUT_FOLDER
     # 出力先は最後に使うので、先に作っておく（作れない場所なら、ここで止まる）
-    config.RESULT.OUTPUT_FOLDER.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
     # その日の CSV を Excel で開いたままだと、タスクを変えた後に前の値を書けないので、先に止まる
-    check_writable(config.RESULT.OUTPUT_FOLDER, RESULT_NAME)
-    if config.SALESFORCE.READ_FROM_EXCEL:
-        check_writable(config.RESULT.OUTPUT_FOLDER, IMPORT_NAME, mark_dry_run=False)
-        # 本番の API がまだ使えない間: Salesforce に繋がず、Excel から読む
-        tasks = read_ready_tasks(config.SALESFORCE.EXCEL_PATH)
-        result = [Switch(task, build_changes(task)) for task in tasks]
-        # 送らずに、Salesforce の Web 画面から取り込む CSV に書く（結果は「未送信」のまま）
-        if path := write_import_list(result, config.RESULT.OUTPUT_FOLDER):
-            logger.info("Web から取り込む CSV を書きました: %s", path)
-        report(result, OUTCOME_ORDER, write_result_list, config.RESULT.OUTPUT_FOLDER)
-        return result
+    check_writable(folder, RESULT_NAME)
     # ここでログインする（認証情報が無い・違うなら、ここで止まる）
     with Solution(sandbox=config.SALESFORCE.SANDBOX) as salesforce:
         # ── 1. 対象のタスクを取り、タスクごとに書き込む中身を組み立てる ──
         tasks = find_ready_tasks(salesforce)
         # 全部のタスクを「未送信」で先に並べておく。どこで止まっても、全部が CSV に残る
-        result = [Switch(task, build_changes(task)) for task in tasks]
+        result = [Switch(task, *build_changes(task)) for task in tasks]
         try:
             # ── 2. 1 件ずつ書き換える ──
             # dry-run 中は変えない。結果は「未送信」のまま CSV に出る
@@ -68,10 +51,10 @@ def run() -> list[Switch]:
                     switch_task(salesforce, row)
         except BaseException:
             # 途中で止まった（Ctrl+C も含む）。そこまでの結果を残してから、元のエラーで止まる
-            report_on_error(result, OUTCOME_ORDER, write_result_list, config.RESULT.OUTPUT_FOLDER)
+            report_on_error(result, OUTCOME_ORDER, folder, RESULT_NAME)
             raise
     # ── 3. 結果をログと CSV に出す ──
-    report(result, OUTCOME_ORDER, write_result_list, config.RESULT.OUTPUT_FOLDER)
+    report(result, OUTCOME_ORDER, folder, RESULT_NAME)
     return result
 
 

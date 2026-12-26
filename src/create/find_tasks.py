@@ -7,7 +7,6 @@ from itertools import batched
 from comken.core.text import normalize
 from comken.toolbox.salesforce.client import SalesforceBase
 
-from src.create.access import OLD_KEY
 from src.create.blocking import BLOCKING_RULES, BlockingRule
 from src.salesforce import Contact, Task2, soql_list
 
@@ -30,8 +29,7 @@ def task_fields(rules: list[BlockingRule]) -> list[str]:
     return list(dict.fromkeys(fields + [name for rule in rules for name in rule.contains]))
 
 
-# 取る項目。SOQL の SELECT にも、Excel から読むときに要る見出しにも、この一覧を使う
-# （足すのはここだけ。src/create/excel_source.py も同じ一覧を見る）
+# 取る項目（SOQL の SELECT）
 TASK_FIELDS = task_fields(BLOCKING_RULES)
 CONTACT_FIELDS = ["Id", Contact.CUSTOMER_CODE]
 
@@ -58,7 +56,8 @@ def find_tasks(
 ) -> list[Task]:
     """案件ごとの判定に使うタスクを、件名を問わず取る。
 
-    連携キーが同じタスクと、連携キーが旧連携キーか空で、カスタマーコードがお客様ID のタスク。
+    連携キーが同じタスクと、カスタマーコードがお客様ID のタスク（連携キーは問わない）。
+    このツールが作るタスクにはカスタマーコードを入れないので、連携キーでも聞く。
     見るのは、作成日が ``created_days`` 日前から今日までのタスクだけ（config.ini の
     [SALESFORCE] TASK_CREATED_DAYS）。``customer_ids`` は空でないお客様ID
     （空を除くのは呼ぶ側で 1 回だけ）。
@@ -68,11 +67,10 @@ def find_tasks(
         f"{Task2.LINK_KEY} IN ({soql_list(list(batch))})"
         for batch in batched(dict.fromkeys(link_keys), IN_BATCH_SIZE, strict=False)
     ]
-    # 連携キーで案件が分からないタスクは、カスタマーコードで探す。旧連携キーは昔のタスク、
-    # 空は連携キーを持たないレコードタイプのタスク（住所確認など）
+    # お客様のタスクは、連携キーを問わず全部取る。旧連携キーの昔のタスクも、連携キーを
+    # 持たないレコードタイプのタスク（住所確認など）も、別の案件の番号が入ったタスクも入る
     where_clauses += [
-        f"({Task2.LINK_KEY} = '{OLD_KEY}' OR {Task2.LINK_KEY} = null)"
-        f" AND {Task2.CUSTOMER_CODE} IN ({soql_list(list(batch))})"
+        f"{Task2.CUSTOMER_CODE} IN ({soql_list(list(batch))})"
         for batch in batched(customer_ids, IN_BATCH_SIZE, strict=False)
     ]
     # 連携キーとお客様ID の両方で当たったタスクは 1 つにまとめる（Id → 行）

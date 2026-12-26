@@ -21,8 +21,8 @@ logger = logging.getLogger(__name__)
 
 # 調べる項目 → 調べた ID を入れる場所
 TARGETS = {
-    Task2.RECORD_TYPE_ID: "src/create/new_task.py の NEW_RECORD_TYPE_ID",
-    Task2.WORK_CONTENTS: "src/create/new_task.py の NEW_WORK_CONTENTS_IDS",
+    Task2.RECORD_TYPE_ID: "config.ini の [NEW_TASK] RECORD_TYPE_ID",
+    Task2.WORK_CONTENTS: "config.ini の [NEW_TASK] LINE_WORK_CONTENTS_ID・TV_WORK_CONTENTS_ID",
     Task2.WORK_COMPANY: "Access の TM_作業会社 の SalesforceID",
     Task2.OWNER_ID: "Access の TM_所有者 の SalesforceID",
 }
