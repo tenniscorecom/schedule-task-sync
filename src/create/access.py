@@ -10,7 +10,7 @@ Oracle から直接読むようにしても、``run.py`` で表を取る 1 行�
 """
 
 import logging
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 from comken.core.table import Table
 from comken.core.text import normalize
@@ -75,8 +75,6 @@ class Job:
     enabled: bool | None = None  # 工事委託会社が有効か。None はマスタに無い
     work_company_id: str = ""  # 作業会社の Salesforce の ID。空はマスタに無い
     owner_id: str = ""  # 所有者（ユーザー）の Salesforce の ID。空はマスタに無い
-    # 同じ案件の行どうしで値が食い違った列（「・」区切り）。あれば作らずに人に確かめてもらう
-    conflict: str = ""
 
     @property
     def link_key(self) -> str:
@@ -94,25 +92,12 @@ class Job:
         return WORK_TYPE_NAMES[self.work_type]
 
 
-# 食い違いを見る Job の項目 → クエリの列（CSV の理由に、列の名前で出す）
-_COMPARED_COLUMNS = {
-    "contractor": COL_CONTRACTOR,
-    "team": COL_TEAM,
-    "branch": COL_BRANCH,
-    "lead_days": COL_LEAD_DAYS,
-    "enabled": COL_ENABLED,
-    "work_company_id": COL_WORK_COMPANY_ID,
-    "owner_id": COL_OWNER_ID,
-}
-
-
 def to_jobs(table: Table) -> list[Job]:
     """案件のクエリの表を案件にする。
 
     1 行から回線工事の 1 件を作り、光テレビが要る行は光テレビの 1 件も作る。
-    同じ案件（受付番号・工事・お客様ID が同じ）の行は 1 件にまとめる。まとめた行どうしで
-    値が違えば（マスタに同じキーが 2 行あるなど）、どの値で作ればよいか決められないので、
-    食い違った列を ``Job.conflict`` に残す。
+    同じ案件（受付番号・工事・お客様ID が同じ）の行は 1 件にまとめ、先の行の値を使う
+    （マスタに同じキーが 2 行あって値が違っても、先の行で作る）。
     """
     if len(table) == 0:
         # 0 件のときは Access から列名が取れないので、列の確認はしない
@@ -122,7 +107,6 @@ def to_jobs(table: Table) -> list[Job]:
 
     # 同じ案件をまとめるための入れ物。キーは「同じ案件か」を見分ける項目
     jobs: dict[tuple[str, ...], Job] = {}
-    conflicts: dict[tuple[str, ...], set[str]] = {}
     for row in table:
         # 「要」のときだけ、光テレビの案件も作る
         needs_tv = normalize(row[COL_TV_NEED]) == TV_NEEDED
@@ -142,21 +126,9 @@ def to_jobs(table: Table) -> list[Job]:
             )
             key = (job.receipt_no, job.work_type, job.customer_id)
             # 結合で同じ案件が何行も出ることがあるので、先の行を使う
-            first = jobs.setdefault(key, job)
-            differing = [
-                column
-                for name, column in _COMPARED_COLUMNS.items()
-                if getattr(first, name) != getattr(job, name)
-            ]
-            if differing:
-                conflicts.setdefault(key, set()).update(differing)
+            jobs.setdefault(key, job)
     logger.info("案件を読みました: %d 件（クエリは %d 行）", len(jobs), len(table))
-    return [
-        replace(job, conflict="・".join(c for c in COLUMNS if c in conflicts[key]))
-        if key in conflicts
-        else job
-        for key, job in jobs.items()
-    ]
+    return list(jobs.values())
 
 
 def _lead_days(row: dict[str, object]) -> int | None:

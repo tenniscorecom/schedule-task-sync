@@ -43,7 +43,6 @@ class Status:
     MATCHED_BY_CUSTOMER = "作成済み（旧連携キー）"
     UNCLEAR_SUBJECT = "要確認（件名から回線か光テレビか分からない）"
     BLOCKED = "先に片付けるタスクがある"
-    CONFLICT = "要確認（Access のクエリで、同じ案件の値が食い違う）"
     DISABLED = "マスタで無効"
     EXCLUDED = "対象外の条件"
     NO_CONTACT = "コンタクトが無い"
@@ -65,7 +64,6 @@ OUTCOMES = {
     Status.MATCHED_BY_CUSTOMER: Outcome.NOT_NEEDED,
     Status.UNCLEAR_SUBJECT: Outcome.NEEDS_CHECK,
     Status.BLOCKED: Outcome.NOT_NEEDED,
-    Status.CONFLICT: Outcome.NEEDS_CHECK,
     Status.DISABLED: Outcome.NOT_NEEDED,
     Status.EXCLUDED: Outcome.NOT_NEEDED,
     Status.NO_CONTACT: Outcome.NEEDS_CHECK,
@@ -163,11 +161,6 @@ def decide(
     same_customer = {task.task_id: task for task in key_tasks + customer_tasks}
     if found := _find_blocking_task(list(same_customer.values())):
         return found
-
-    # ── 5. Access のクエリで、同じ案件の値が食い違う案件 ──
-    # どの値で作ればよいか決められない（マスタに同じキーが 2 行あるなど）
-    if job.conflict:
-        return Decision(Status.CONFLICT, f"列: {job.conflict}")
 
     # ── 6・7. タスクは無いが、作らない決まりの案件 ──
     # マスタに無い（None）は、ここでは止めず、中身を組み立てるときに「マスタに無い」にする

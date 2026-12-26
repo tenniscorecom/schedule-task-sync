@@ -535,16 +535,16 @@ class TestCreateTask:
         assert reason in result[0].reason
         assert salesforce.inserted == []
 
-    def test_conflicting_rows_are_not_created(self, setup) -> None:
-        """同じ案件の行で値が食い違う（マスタに同じキーが 2 行ある）と、作らずに確かめてもらう。"""
+    def test_rows_differing_in_master_values_use_first_row(self, setup) -> None:
+        """同じ案件の行で値が違う（マスタに同じキーが 2 行ある）ときは、先の行の値で作る。"""
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])
         result = setup(
             [job("0123456789", "C1"), job("0123456789", "C1", 所有者ID="USER2")], salesforce
         )
 
-        assert (result[0].status, result[0].reason) == (Status.CONFLICT, "列: 所有者ID")
-        assert result[0].outcome == Outcome.NEEDS_CHECK
-        assert salesforce.inserted == []
+        assert len(result) == 1
+        assert result[0].status == Status.CREATED
+        assert salesforce.inserted[0][1][Task2.OWNER_ID] == "USER1"
 
     def test_lead_days_from_master(self, setup) -> None:
         salesforce = FakeSalesforce(tasks=[], contacts=[CON1])

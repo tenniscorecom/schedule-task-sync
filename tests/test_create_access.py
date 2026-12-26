@@ -35,7 +35,6 @@ def test_values_from_masters_are_kept() -> None:
         "WC1",
         "USER1",
     )
-    assert job.conflict == ""
 
 
 def test_numbers_from_access_are_normalized() -> None:
@@ -85,11 +84,10 @@ def test_rows_differing_in_any_key_are_kept() -> None:
         ("C2", "1"),
         ("C1", "2"),
     ]
-    assert all(job.conflict == "" for job in jobs)
 
 
-def test_same_job_with_different_values_is_marked() -> None:
-    """マスタに同じキーが 2 行あると、同じ案件の行で値が食い違う。食い違った列を残す。"""
+def test_same_job_with_different_values_uses_first_row() -> None:
+    """マスタに同じキーが 2 行あって値が違っても、先の行の値で 1 件にする。"""
     jobs = _jobs(
         [
             _row(作業会社ID="WC1"),
@@ -98,17 +96,10 @@ def test_same_job_with_different_values_is_marked() -> None:
         ]
     )
 
-    assert [job.conflict for job in jobs] == ["有効・作業会社ID", ""]
-    # 値は先の行のまま
-    assert jobs[0].work_company_id == "WC1"
-
-
-def test_tv_need_alone_does_not_conflict() -> None:
-    """光テレビ要否だけが違う行は、回線工事の案件としては同じなので、食い違いにしない。"""
-    line, tv = _jobs([_row(光テレビ要否="否"), _row(光テレビ要否="要")])
-
-    assert (line.work_type_name, line.conflict) == ("回線工事", "")
-    assert (tv.work_type_name, tv.conflict) == ("光テレビ", "")
+    assert [(job.receipt_no, job.work_company_id, job.enabled) for job in jobs] == [
+        ("0123456789", "WC1", True),
+        ("0123456780", "WC1", True),
+    ]
 
 
 def test_lead_days_must_be_a_number() -> None:
