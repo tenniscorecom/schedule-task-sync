@@ -99,14 +99,12 @@ if __name__ == "__main__":
     # dry_run()    … Salesforce に何も書き込まない。本番で動かす社内のコピーだけ
     #                dry_run(False) にする
     #
-    # debug はログの準備より先に入る（準備のときに、出す細かさが決まる）。
-    # dry_run はログの準備より後に入る（「dry-run で動かしています」をログに残すため）
-    with debug(False):
+    # ログの準備はこの中でする（debug は準備のときに、出す細かさが決まるため）
+    with debug(False), dry_run():
         # ログを画面と logs フォルダに出す準備
         comken_logger.setup_local_logging()
         try:
-            with dry_run():
-                exit_code = main(sys.argv[1:])
+            exit_code = main(sys.argv[1:])
         except ConfigCreatedError as error:
             # 初回実行（config.ini が example から作られた直後）は、案内だけ出して
             # 終了コード 1 で止まる。トレースバックは出さない（正常な手順なので）。
