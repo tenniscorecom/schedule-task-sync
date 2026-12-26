@@ -1,16 +1,13 @@
 """エントリポイント。引数ですることを選ぶ。
 
-    python main.py create            タスク作成（src/create）の dry-run
-    python main.py create --execute  タスクを本当に作る
-    python main.py switch            本アポ切替（src/switch）の dry-run
-    python main.py switch --execute  本当に切り替える
-    python main.py ids               社内で入れる内部 ID の調査（src/find_ids.py。読むだけ）
+    python main.py create   タスク作成（src/create）
+    python main.py switch   本アポ切替（src/switch）
+    python main.py ids      社内で入れる内部 ID の調査（src/find_ids.py。読むだけ）
 
-どれにも、最後に ``--debug`` を付けられる（送った SOQL と、作る・変える値もログに出す）。
-
-``--execute`` を付けなければ dry-run（Salesforce に何も書き込まず、判定をログと結果の CSV に
-出すだけ）。CSV の結果「未送信」を確かめてから ``--execute`` を付ける。設定ファイルに置かないのは、
-戻し忘れて、毎日動いているのに何も作られない・試すつもりで本当に作る、を防ぐため。
+**dry-run かどうか・DEBUG のログを出すかは、引数ではなく、下の ``__main__`` の ``with`` で決める。**
+このファイルを見れば、どちらで動くか分かるようにするため（引数は打ち間違える）。
+公開しているこのリポジトリでは ``dry_run()``（Salesforce に何も書き込まず、判定をログと結果の CSV に
+出すだけ）。本番で動かす社内のコピーだけ ``dry_run(False)`` にする。
 
 Salesforce に断られたタスク（結果「失敗」）が 1 件でもあれば、最後まで動かしたうえで
 終了コード 1 で終わる（RPA から呼んだときに、成功と見分けられるように）。
@@ -58,35 +55,27 @@ COMMANDS = {
     "switch": ("本アポ切替", switch),
     "ids": ("内部 ID の調査", ids),
 }
-# 本当に Salesforce を変えるときだけ付ける引数
-EXECUTE = "--execute"
-# 送った SOQL と、作る・変える値も、ログ（画面と logs フォルダ）に出す引数。
-# お客様ID などがログのファイルに残るので、確かめるときだけ付け、終わったらログを消す
-DEBUG = "--debug"
 
 
 def main(argv: list[str]) -> int:
     """引数で選んだ方を動かし、終了コードを返す。"""
-    command, options = argv[0] if argv else "", argv[1:]
     # 引数が無い・違うときは、何も動かさず、使い方を出して終了コード 2 で終わる
-    # （--execute の書き間違いを dry-run で動かすと、作ったつもりで何も作られない）
-    known = len(set(options)) == len(options) and set(options) <= {EXECUTE, DEBUG}
-    if command not in COMMANDS or not known:
+    # （前の --execute などを付けたままの呼び出しも、ここで止まる）
+    if len(argv) != 1 or argv[0] not in COMMANDS:
         logger.error(
             "引数が違います: %s\n"
             "使い方: python main.py create（タスク作成） / python main.py switch（本アポ切替）"
             " / python main.py ids（内部 ID の調査）\n"
-            "create と switch は、最後に --execute を付けたときだけ本当に Salesforce を変えます。"
-            "--debug を付けると、送った SOQL と値もログに出します",
+            "dry-run かどうかは引数ではなく、main.py の dry_run() で決めます",
             " ".join(argv) or "（無し）",
         )
         return 2
+    command = argv[0]
     name, run_command = COMMANDS[command]
     # 開始も出す。終わりだけだと、固まったときにどこまで動いたか分からない
     logger.info("%sを始めます", name)
-    # --execute が無ければ、この中では Salesforce に何も書き込まれない。
     # かかった時間は、途中で止まったときもログに出る
-    with dry_run(EXECUTE not in options), Timer(f"{name}にかかった時間"):
+    with Timer(f"{name}にかかった時間"):
         return run_command()
 
 
@@ -103,12 +92,21 @@ def _exit_code(failed: int, others: str) -> int:
 
 
 if __name__ == "__main__":
-    # --debug のときは、ログの準備より先にデバッグにする（準備のときに、出す細かさが決まる）
-    with debug(DEBUG in sys.argv[1:]):
+    # ━━ 動かし方はここで決める ━━
+    # debug(False) … DEBUG のログは出さない。debug() にすると、送った SOQL と、作る・変える値も
+    #                ログ（画面と logs フォルダ）に出す。お客様ID・本文がログのファイルに残るので、
+    #                確かめ終わったら debug(False) に戻し、そのログを消す
+    # dry_run()    … Salesforce に何も書き込まない。本番で動かす社内のコピーだけ
+    #                dry_run(False) にする
+    #
+    # debug はログの準備より先に入る（準備のときに、出す細かさが決まる）。
+    # dry_run はログの準備より後に入る（「dry-run で動かしています」をログに残すため）
+    with debug(False):
         # ログを画面と logs フォルダに出す準備
         comken_logger.setup_local_logging()
         try:
-            exit_code = main(sys.argv[1:])
+            with dry_run():
+                exit_code = main(sys.argv[1:])
         except ConfigCreatedError as error:
             # 初回実行（config.ini が example から作られた直後）は、案内だけ出して
             # 終了コード 1 で止まる。トレースバックは出さない（正常な手順なので）。

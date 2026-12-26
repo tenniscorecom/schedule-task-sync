@@ -1,11 +1,16 @@
 """入口（main.py）の引数と、config.ini の読み込み。dry-run・接続先・案件のクエリ名を読むところ。"""
 
+import importlib
+import runpy
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from comken import comken_logger
 from comken.core.table import Table
 from comken.exceptions import ComkenError
-from comken.runtime import dry_run, is_dry_run
+from comken.runtime import dry_run, is_debug, is_dry_run
 
 import main as main_module
 import src.create.run as run_module
@@ -17,23 +22,22 @@ from tests.fakes import FakeAccess, FakeSalesforce, write_config
 
 
 @pytest.mark.parametrize("command", ["create", "switch"])
-@pytest.mark.parametrize(
-    ("options", "expected"),
-    [
-        ([], True),
-        (["--execute"], False),
-        (["--debug"], True),
-        (["--execute", "--debug"], False),
-        (["--debug", "--execute"], False),
-    ],
-)
-def test_only_execute_turns_dry_run_off(monkeypatch, command, options, expected) -> None:
-    seen: list[bool] = []
-    monkeypatch.setattr(main_module, f"run_{command}", lambda: seen.append(is_dry_run()) or [])
+def test_main_py_runs_in_dry_run_without_debug(monkeypatch, command) -> None:
+    """公開しているこの main.py は、そのまま動かすと dry-run で、DEBUG のログは出さない。
 
-    main_module.main([command, *options])
+    本番にするのは社内のコピーで dry_run(False) にしたときだけ（引数では選ばない）。
+    """
+    seen: list[tuple[bool, bool]] = []
+    module = importlib.import_module(f"src.{command}.run")
+    monkeypatch.setattr(module, "run", lambda: seen.append((is_dry_run(), is_debug())) or [])
+    # ログの準備はテストでは要らない（logs フォルダに書かない）
+    monkeypatch.setattr(comken_logger, "setup_local_logging", lambda: None)
+    monkeypatch.setattr(sys, "argv", ["main.py", command])
 
-    assert seen == [expected]
+    with pytest.raises(SystemExit) as stopped:
+        runpy.run_path(str(Path(main_module.__file__)), run_name="__main__")
+
+    assert (stopped.value.code, seen) == (0, [(True, False)])
 
 
 class TestRunSettings:
@@ -133,8 +137,9 @@ def test_time_is_logged_even_when_stopped(monkeypatch, caplog) -> None:
         ["create", "switch"],
         ["create", "--exec"],
         ["--execute"],
-        ["create", "--execute", "--execute"],
-        ["create", "--debug", "--debug"],
+        # 前の起動の引数を付けたままの呼び出しも止める（dry-run は main.py で決めるので）
+        ["create", "--execute"],
+        ["switch", "--debug"],
     ],
 )
 def test_without_command_shows_usage(argv, monkeypatch) -> None:

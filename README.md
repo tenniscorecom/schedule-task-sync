@@ -10,8 +10,8 @@ Salesforce の日程調整依頼タスク（カスタムオブジェクト「タ
 | `python main.py create` | OAuthシステムの案件（Access のクエリで読む）とタスクを突き合わせ、タスクが無い案件に先行アポのタスクを作る |
 | `python main.py switch` | 工事準備完了日が入った先行アポのタスクを、本アポに切り替える（件名・本文・状況・プライオリティを変える） |
 
-**何も付けなければ dry-run（Salesforce は変えず、CSV に出すだけ）です。本当に変えるときだけ、最後に `--execute` を付けます。**
-確かめたいときは `--debug` も付けられます（Salesforce へ送った SOQL と値をログに出す。**ログにお客様ID・本文が残る**ので、終わったらそのログを消します）。comken は v3.10.0 以降が要ります。
+**dry-run（Salesforce は変えず、CSV に出すだけ）かどうかは、引数ではなく `main.py` の最後の `with dry_run():` で決めます。** このリポジトリでは dry-run で、本番で動かす社内のコピーだけ `dry_run(False)` にします。コードを見ればどちらで動くか分かるようにするためです（引数は打ち間違える）。
+確かめたいときは、同じところの `debug(False)` を `debug()` にします（Salesforce へ送った SOQL と値をログに出す。**ログにお客様ID・本文が残る**ので、終わったら戻して、そのログを消します）。comken は v3.10.0 以降が要ります。
 
 2 つは別々に動き、片方が止まってももう片方は動きます。入口は `main.py` 1 つで、引数（`create`・`switch`・`ids`）で選びます。引数が無い・違うときは使い方を出して終了コード 2 で止まります。`config.ini` と Salesforce の API 名（`src/salesforce.py`）、結果のまとめ方（`src/result.py`）は共通です。
 
@@ -24,9 +24,9 @@ config.ini・src/salesforce.py・src/result.py・src/text.py     両方で使う
 
 ## 運用（RPA から動かす）
 
-1. `python main.py create --execute` を動かし、終わるのを待つ（`main.py` はフルパスで書けば、どのフォルダから呼んでもよい）
+1. `python main.py create` を動かし、終わるのを待つ（`main.py` はフルパスで書けば、どのフォルダから呼んでもよい）
 2. 終了コードを控える。**0 でなくても次へ進む**
-3. `python main.py switch --execute` を動かし、終わるのを待つ
+3. `python main.py switch` を動かし、終わるのを待つ
 4. どちらかが 0 以外なら、担当者に知らせる
 
 タスク作成を先にすると、作った時点で工事準備完了日が入っているタスクも、その日のうちに本アポになります。
@@ -37,7 +37,8 @@ config.ini・src/salesforce.py・src/result.py・src/text.py     両方で使う
 | 1 | 断られたタスクがあるか、途中で止まった | CSV の「理由」とログを見て直し、そのコマンドだけもう一度動かす |
 
 - 初回は `config.ini` が無いので、作るだけで終了コード 1 で止まります。RPA に載せる前に、人が 1 回動かして値を書いておきます。
-- **`--execute` を付け忘れると dry-run になり、終了コード 0 で終わってもタスクは作られません。** 結果の CSV の名前に `_dry-run` が付いていたら、付け忘れです。
+- RPA が呼ぶのは、`main.py` を `dry_run(False)` にした社内のコピーです。**`dry_run()` のままだと、終了コード 0 で終わってもタスクは作られません。** 結果の CSV の名前に `_dry-run` が付いていたら、直し忘れです。
+- 引数は `create`・`switch`・`ids` の 1 つだけです。前の `--execute` などを付けたまま呼ぶと、終了コード 2 で止まります。
 - かかった時間は、ログの最後のほうに「タスク作成にかかった時間: ○秒」と出ます（途中で止まったときも）。
 
 # タスク作成
@@ -194,7 +195,7 @@ Salesforce には、連携キーが同じタスクと、カスタマーコード
 
 | 直したいもの | 置き場所 |
 |---|---|
-| dry-run を外す / DEBUG のログを出す | 起動するときに `--execute` / `--debug` を付ける |
+| dry-run を外す / DEBUG のログを出す | `main.py` の最後の `dry_run()` を `dry_run(False)` に / `debug(False)` を `debug()` にする |
 | 本番の組織につなぐ | `config.ini` の `SALESFORCE.SANDBOX` |
 | 何日前に作られたタスクまで見るか（既定 30 日） | `config.ini` の `SALESFORCE.TASK_CREATED_DAYS` |
 | Access の場所・案件を読むクエリの名前 | `config.ini` の `ACCESS.DATABASE_PATH`・`ACCESS.JOB_QUERY` |
@@ -236,24 +237,24 @@ Salesforce には、連携キーが同じタスクと、カスタマーコード
 ## 実行
 
 ```powershell
-python main.py create            # dry-run
-python main.py create --execute  # 本当に作る
+python main.py create
 ```
 
-**`--execute` を付けなければ dry-run です。** Salesforce にタスクを作らず、結果ごとの件数をログ（画面と `logs` フォルダ）に、案件ごとの結果を CSV に出すだけです。
+**`main.py` が `dry_run()` のままなら dry-run です。** Salesforce にタスクを作らず、結果ごとの件数をログ（画面と `logs` フォルダ）に、案件ごとの結果を CSV に出すだけです。
 
 1 回目は `config.ini` が無いので、`config.ini.example` から `config.ini` が作られて、案内を出して終了コード 1 で止まります。
 `config.ini` を開いて値（`SANDBOX`・`JOB_QUERY`・`[NEW_TASK]` の ID）を確認したら、もう一度動かします。
 
-CSV の結果「未送信」の案件を確かめてから、`--execute` を付けて動かします。
+CSV の結果「未送信」の案件を確かめてから、`main.py` を `dry_run(False)` にして動かします。
 本番の組織に作るときは、`config.ini` の `SALESFORCE` の `SANDBOX` も `false` にします（既定はサンドボックス）。
 
 途中で失敗しても、作り終えたタスクには連携キーが入っているので、次の実行で「作成済み（連携キー）」になり、そのままやり直せます。
 
 ## こうしている理由
 
-- **dry-run は `config.ini` に置かず、起動するときの引数で選びます。** ファイルに置くと、戻し忘れて「毎日動いているのに
-  何も作られない」「試すつもりで本当に作った」が起こりえます。付け忘れても dry-run になるよう、本当に変えるほうに引数を付けます。
+- **dry-run は `config.ini` にも起動の引数にも置かず、`main.py` の `with dry_run():` で決めます。** コードを見れば、どちらで
+  動くかが分かるためです。`config.ini` は戻し忘れ、引数は打ち間違えが起こりえます。公開しているこのリポジトリは dry-run のままにして、
+  本番の社内のコピーだけ `dry_run(False)` にします。
 - **本番かサンドボックスか・場所・案件のクエリ名は `config.ini` に置きました。** PC ごとに決まる値だからです。`true` / `false` は comken の Config が真偽値にします。
 - **接続先は Solution の組織に固定しました。** このツールが使うのは Solution だけなので、選ぶ余地がありません。
   サンドボックスか本番かだけを `config.ini` で選びます。

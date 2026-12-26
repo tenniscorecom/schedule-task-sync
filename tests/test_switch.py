@@ -12,7 +12,7 @@ from comken.core.config import Config
 from comken.core.dates import today
 from comken.core.table import Table as ComkenTable
 from comken.exceptions import ComkenError, SalesforceError, SalesforceRequestError
-from comken.runtime import is_dry_run
+from comken.runtime import dry_run, is_dry_run
 
 import main as main_module
 import src.result as result_module
@@ -151,7 +151,7 @@ def test_changes_task_and_keeps_old_values(setup, tmp_path):
     """件名・本文・状況・プライオリティを変え、前の中身を CSV に残す。所有者は元の人のまま。"""
     salesforce = setup(_task("T1"))
 
-    assert main_module.main(["switch", "--execute"]) == 0
+    assert main_module.main(["switch"]) == 0
 
     (changed,) = salesforce.tasks
     assert changed[Task2.SUBJECT] == AFTER_SUBJECT
@@ -172,7 +172,7 @@ def test_ignores_other_tasks(setup, tmp_path):
     """工事準備完了日が空のタスクと、日程調整依頼ではないタスクは触らない。"""
     salesforce = setup(_task("T1", ready_date=""), _task("T2", subject="請求の確認"))
 
-    assert main_module.main(["switch", "--execute"]) == 0
+    assert main_module.main(["switch"]) == 0
 
     assert [task[Task2.BODY] for task in salesforce.tasks] == ["元の本文\n2 行目"] * 2
     assert not list((tmp_path / "output").iterdir())
@@ -185,7 +185,7 @@ def test_done_task_is_ignored(setup):
         *(_task(f"T{i}") | {Task2.STATUS: status} for i, status in enumerate(statuses))
     )
 
-    main_module.main(["switch", "--execute"])
+    main_module.main(["switch"])
 
     assert [task[Task2.SUBJECT] for task in salesforce.tasks] == [
         BEFORE_SUBJECT,
@@ -200,7 +200,7 @@ def test_only_recently_created_task_is_changed(setup):
     tasks = [_task("T1", created_days_ago=10), _task("T2", created_days_ago=11)]
     salesforce = setup(*tasks, replace={"TASK_CREATED_DAYS = 30": "TASK_CREATED_DAYS = 10"})
 
-    main_module.main(["switch", "--execute"])
+    main_module.main(["switch"])
 
     assert [task[Task2.SUBJECT] for task in salesforce.tasks] == [AFTER_SUBJECT, BEFORE_SUBJECT]
 
@@ -216,7 +216,7 @@ def test_only_target_appoint_and_line_status_is_changed(setup):
         _task("T6") | {Task2.APPOINT_STATUS: "アポ再"},
     )
 
-    main_module.main(["switch", "--execute"])
+    main_module.main(["switch"])
 
     assert [task["Id"] for task in salesforce.tasks if task[Task2.SUBJECT] == AFTER_SUBJECT] == [
         "T1",
@@ -243,7 +243,7 @@ def test_only_subject_with_before_word_is_changed(setup):
     ]
     salesforce = setup(*(_task(f"T{n}", subject=subject) for n, subject in enumerate(subjects)))
 
-    main_module.main(["switch", "--execute"])
+    main_module.main(["switch"])
 
     assert [task[Task2.SUBJECT] for task in salesforce.tasks] == [
         "日程調整依頼(Typec_光TV)",
@@ -263,7 +263,7 @@ def test_subject_words_come_from_config(setup):
         },
     )
 
-    main_module.main(["switch", "--execute"])
+    main_module.main(["switch"])
 
     assert salesforce.tasks[0][Task2.SUBJECT] == "【確定】アポ依頼 電話"
 
@@ -275,7 +275,7 @@ def test_new_without_before_word_changes_nothing(setup):
         replace={EXAMPLE_NEW: "NEW = {日程調整}(Typec_{工事})"},
     )
 
-    main_module.main(["switch", "--execute"])
+    main_module.main(["switch"])
 
     assert salesforce.tasks[0][Task2.BODY] == "元の本文\n2 行目"
 
@@ -283,7 +283,7 @@ def test_new_without_before_word_changes_nothing(setup):
 def test_empty_body_has_no_blank_line(setup):
     salesforce = setup(_task("T1") | {Task2.BODY: ""})
 
-    main_module.main(["switch", "--execute"])
+    main_module.main(["switch"])
 
     assert salesforce.tasks[0][Task2.BODY] == ADDED
 
@@ -296,7 +296,7 @@ def test_added_text_comes_from_config(setup):
         },
     )
 
-    main_module.main(["switch", "--execute"])
+    main_module.main(["switch"])
 
     assert salesforce.tasks[0][Task2.BODY].endswith("\n2026/12/05 以降で調整をお願いします。")
 
@@ -307,7 +307,7 @@ def test_too_long_body_is_switched_without_adding(setup, tmp_path, monkeypatch):
     fits = "あ" * 20
     salesforce = setup(_task("T1") | {Task2.BODY: fits}, _task("T2") | {Task2.BODY: fits + "あ"})
 
-    assert main_module.main(["switch", "--execute"]) == 0
+    assert main_module.main(["switch"]) == 0
 
     assert [task[Task2.BODY] for task in salesforce.tasks] == [f"{fits}\n{ADDED}", fits + "あ"]
     assert [task[Task2.SUBJECT] for task in salesforce.tasks] == [AFTER_SUBJECT] * 2
@@ -326,7 +326,7 @@ def test_too_long_body_first_keeps_body_columns(setup, tmp_path, monkeypatch):
     monkeypatch.setattr(main_task_module, "BODY_MAX_LENGTH", 20 + 1 + len(ADDED))
     setup(_task("T1") | {Task2.BODY: "あ" * 21}, _task("T2") | {Task2.BODY: "い"})
 
-    main_module.main(["switch", "--execute"])
+    main_module.main(["switch"])
 
     _, second = _read_csv(tmp_path / "output")
     assert (second["前の本文"], second["後の本文"]) == ("い", f"い\n{ADDED}")
@@ -343,7 +343,7 @@ def test_added_field_appears_in_csv(setup, tmp_path, monkeypatch):
 
     monkeypatch.setattr(run_module, "build_changes", with_memo)
 
-    main_module.main(["switch", "--execute"])
+    main_module.main(["switch"])
 
     assert salesforce.tasks[0]["Memo__c"] == "至急"
     (row,) = _read_csv(tmp_path / "output")
@@ -355,7 +355,8 @@ def test_dry_run_only_writes_csv(setup, tmp_path):
     """dry-run ではタスクを変えず、ファイル名で dry-run と分かる CSV だけを書く。"""
     salesforce = setup(_task("T1"))
 
-    assert main_module.main(["switch"]) == 0
+    with dry_run():
+        assert main_module.main(["switch"]) == 0
 
     assert salesforce.tasks == [_task("T1")]
     assert _read_csv(tmp_path / "output")[0]["結果"] == Outcome.NOT_SENT
@@ -366,7 +367,7 @@ def test_dry_run_only_writes_csv(setup, tmp_path):
 def test_sandbox_comes_from_config(setup, value):
     salesforce = setup(replace={"SANDBOX = true": f"SANDBOX = {value}"})
 
-    main_module.main(["switch", "--execute"])
+    main_module.main(["switch"])
 
     assert salesforce.sandbox is (value == "true")
 
@@ -376,7 +377,7 @@ def test_rejected_task_does_not_stop_others(setup, tmp_path):
     salesforce = setup(_task("T1"), _task("T2"))
     salesforce.errors = {"T1": SalesforceRequestError("PATCH", "/x", 400, "変えられません")}
 
-    assert main_module.main(["switch", "--execute"]) == 1
+    assert main_module.main(["switch"]) == 1
 
     rows = _read_csv(tmp_path / "output")
     assert [row["結果"] for row in rows] == [Outcome.REJECTED, Outcome.SUCCEEDED]
@@ -397,7 +398,7 @@ def test_no_answer_stops_but_writes_csv(setup, tmp_path, error):
     salesforce.errors = {"T2": error}
 
     with pytest.raises(type(error)):
-        main_module.main(["switch", "--execute"])
+        main_module.main(["switch"])
 
     assert [row["結果"] for row in _read_csv(tmp_path / "output")] == [
         Outcome.SUCCEEDED,
@@ -418,7 +419,7 @@ def test_open_result_csv_stops_before_changing(setup, tmp_path):
     path.write_text("前の回", encoding="utf-8")
 
     with opened_in_excel(path), pytest.raises(ComkenError, match="閉じて"):
-        main_module.main(["switch", "--execute"])
+        main_module.main(["switch"])
     assert salesforce.tasks[0][Task2.SUBJECT] == _task("T1")[Task2.SUBJECT]
     assert path.read_text(encoding="utf-8") == "前の回"
 
@@ -434,7 +435,7 @@ def test_csv_failure_does_not_hide_first_error(setup, monkeypatch):
     monkeypatch.setattr(result_module, "write_csv", fail)
 
     with pytest.raises(SalesforceError, match="切れました"):
-        main_module.main(["switch", "--execute"])
+        main_module.main(["switch"])
 
 
 @pytest.mark.parametrize("work", ["LINE", "TV"])
@@ -446,6 +447,6 @@ def test_subject_made_by_task_creation_is_switched(setup, work):
     subject = subjects.new_subject(work)
     salesforce = setup(_task("T1", subject=subject))
 
-    main_module.main(["switch", "--execute"])
+    main_module.main(["switch"])
 
     assert salesforce.tasks[0][Task2.SUBJECT] == subject.replace(words.BEFORE, "") != subject
